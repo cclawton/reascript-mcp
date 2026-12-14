@@ -1,0 +1,32 @@
+# Studio bridge (macOS)
+
+From this checkout, with REAPER already open, run `PYTHONPATH=src .venv/bin/python -c 'from reascript_mcp.bridge import prepare; print(prepare())'`. Run the printed Lua file once inside REAPER via Actions → Load ReaScript and Run. Do not pass a project or reload an open tab. The session defaults to read-only. A new prepare rotates the key; run Lua again after rotation. The bridge exits after 10 idle minutes or an explicit stop.
+
+In a fresh `python -m reascript_mcp.server` MCP process use `studio_bridge` with `project_path` equal to the exact active absolute RPP path. `inspect` returns track GUIDs, names, linear gains, mute flags, transport and unsaved flag. Use the exact GUID, not the track index. Example parameters for a preview: `{"project_path":"/absolute/path/song.RPP","operation":"volume_db","track_guid":"{123E4567-E89B-12D3-A456-426614174000}","value":-6}`. Volume is absolute, not a delta. `mute` takes true/false. `stop` with `execute:true` stops the bridge, not playback.
+
+Only in a disposable test project: use `prepare(writable=True)` before starting Lua, then `execute:true` to apply. Both required. Recheck active project before every edit. A successful edit returns before and after (linear gain or numeric mute). Use REAPER undo to reverse a changed value. On timeout or error inspect again; do not assume rollback or retry blindly. The bridge does not save the project. Recording writes media. Never arm a writable session on a live song without authorisation.
+
+## Studio operations
+
+All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `execute:true` and writable session required for changes including transport. `stop` ends the bridge; `halt` stops playback. Do not treat a timeout as a failed edit. Recording blocks edits.
+
+- `transport` reads playback, repeat, cursor and loop. `play`, `halt`, `repeat` (boolean), `cursor` (seconds), `marker` (numeric ID), `loop` ([first,last] 1-based inclusive measures; enables repeat). Cursor moves do not seek running playback. Transport is not covered by edit undo.
+- `fx_list` returns FX GUIDs, current host preset and counts. `params` [fxGUID,offset] reads up to 32. `set_param` [fxGUID,index,normalizedValue] and `set_preset` [fxGUID,exactName] apply to host-exposed controls only. Re-read parameters after a preset change. Stepped controls can round and report a mismatch after changing.
+- `takes` lists active MIDI takes. `notes` [takeGUID,offset] reads up to 64. `insert_note` [takeGUID,start,end,channel,pitch,velocity]. `edit_note` [takeGUID,index,expectedStart,expectedEnd,channel,expectedPitch,expectedVelocity,newStart,newEnd,newPitch,newVelocity]. Use absolute take PPQ ticks, zero-based indexes and channels. Re-read after sorting. Avoid shared or looping items; support is for simple unlocked unlooped MIDI only.
+
+ The older standalone `run_in_reaper_tool` is separate and not subject to these protections; do not use it for live sessions.
+
+Same-user local mailbox ~/.reascript-mcp (0700), serialized Python requests, short expiry, per-request receipts. Not a sandbox against other apps running as you. Remove the session file to disarm. No network listener. Run `uv run --extra dev --extra audio python -m pytest -q` for the Lua 5.4 fake-host tests as well as Python tests.
+
+## Render and measure
+
+Open a separate saved copy named `Preview.RPP` with its media resolved. Stop playback. `bounce` with `value: [0,28]` renders seconds 0–28 to a new 48 kHz stereo float WAV under `~/.reascript-mcp`. Omit track_guid for the mix. A GUID requests solo-in-place through the master, including routing and effects, not a dry stem. Check mutes and solo defeats first. Render settings are restored but the copy can still become dirty. Never save over the source. A timeout does not mean the render failed.
+
+Pass the returned file to `analyze_audio` as `path`. A float peak above zero dBFS is possible. Attenuate before playback or integer export. The meter returns sample peaks, not true peaks. Use mono/stereo files up to 600 seconds and 60 million channel samples; silence or insufficient duration can return null loudness.
+
+## Capture and transcribe
+
+Ask before using a microphone. Choose a dedicated empty track and a safe recording folder. `inputs` lists hardware channels in zero-based order. Use `arm` with that index; monitoring is disabled. Confirm the route, check headphones and levels, turn repeat off, and position the cursor. `record` takes a maximum duration in seconds (1–600). Only one track may be armed. `finish` ends a bridge take early and saves its media. A Lua timer normally stops and disarms at the limit; it is not sample-accurate or a substitute for staying at the controls. Use REAPER Stop if the host stalls. `disarm` cancels an arm. `recorded` lists the track's file paths. Use a fresh track for the next take.
+
+`hum_to_midi` takes `path`, a new `output` ending in `.mid`, `bpm`, `numerator` and `denominator`. Use up to 90 seconds of isolated voice. Leading rests and performance timing are retained approximately. Inspect slides and repeated pitches before importing to a separate track. MIDI velocity is fixed. There is no automatic import, pitch correction of the audio, or remote listening service.
+Recording requires the same session, track and mono input used for `arm`. Manually armed or output-record tracks are refused. Stop recording in every tab before rendering. MIDI edits require a single take per item.

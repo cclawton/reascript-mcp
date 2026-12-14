@@ -10,11 +10,16 @@ try:
 except ImportError:  # Allows pure unit tests without the MCP package installed.
     FastMCP = None  # type: ignore[assignment]
 
+from .bridge import command
+from .audio import analyze, transcribe
 from .tools.generate_reascript import generate_reascript
 from .tools.parse_rpp_project import parse_rpp_project
 from .tools.write_reascript_file import write_reascript_file
 
 _tool_registry: dict[str, dict[str, Any]] = {
+    "analyze_audio": {"description": "Measure local audio", "fn": analyze},
+    "hum_to_midi": {"description": "Transcribe one voice locally", "fn": transcribe},
+    "studio_bridge": {"description": "Inspect or adjust the active project.", "fn": command},
     "parse_rpp_project": {
         "description": "Parse a .rpp Reaper project file into compact JSON state readback.",
         "fn": parse_rpp_project,
@@ -32,6 +37,30 @@ _tool_registry: dict[str, dict[str, Any]] = {
 mcp = FastMCP("reascript-mcp") if FastMCP is not None else None
 
 if mcp is not None:
+
+    @mcp.tool()
+    def analyze_audio(path: str) -> str:
+        """Measure local audio (audio extra): LUFS, peak, RMS, bands and stereo correlation."""
+        return json.dumps(analyze(path), allow_nan=False)
+
+    @mcp.tool()
+    def hum_to_midi(path: str, output: str, bpm: float, numerator: int, denominator: int) -> str:
+        """Transcribe one local hum (max 90s) to a NEW .mid file, preserving performance timing."""
+        return json.dumps(transcribe(path, output, bpm, numerator, denominator))
+
+    @mcp.tool()
+    def studio_bridge(project_path: str, operation: str = "inspect", track_guid: str = "",
+                      value: Any = None, execute: bool = False) -> str:
+        """Inspect live tracks, mute (bool), volume_db (absolute), or stop bridge only.
+        transport/play/halt, cursor seconds, marker ID, loop [first,last] inclusive bars, repeat bool.
+        fx_list, params [fxGUID,start], set_param [fxGUID,index,0..1], set_preset [fxGUID,name].
+        takes, notes [takeGUID,start], insert_note [takeGUID,startPPQ,endPPQ,channel,pitch,velocity],
+        edit_note [takeGUID,index,oldStart,oldEnd,channel,oldPitch,oldVelocity,start,end,pitch,velocity].
+        inputs lists hardware. arm mono input index, disarm, record max seconds, finish, recorded paths.
+        Only record with musician consent. bounce [start,end] seconds in Preview.RPP (optional track GUID).
+        Supply exact absolute RPP and track GUID from inspect. Edits and stop default to preview.
+        """
+        return json.dumps(command(project_path, operation, track_guid, value, execute))
 
     @mcp.tool()
     def parse_rpp_project_tool(project_path: str) -> str:

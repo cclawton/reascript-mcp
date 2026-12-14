@@ -1,16 +1,25 @@
 # reascript-mcp
 
-MCP server exposing Reaper/ReaScript project-control helpers to AI agents.
+Control a running REAPER session from an MCP client, or inspect a saved project offline. The musician supplies the performance and decides what stays. REAPER handles audio and edits. Python measures renders and turns a solo hum into editable MIDI.
 
-This is the first working slice of the Reaper layer for the Asian Sentry agentic music tooling stack. It complements `music21-mcp`: music21 handles symbolic music reasoning; ReaScript handles project-level DAW control and state readback.
+## Studio strategy
 
-## Current tools
+1. Read the active session before changing it. Match the exact project path and track GUID, not the selection or the order of tracks.
+2. Preview changes first. Use the local Lua bridge for repeatable operations, then check the returned values. Do not treat command dispatch as proof.
+3. Render a copy to judge the result. Compare a mix with individual tracks at the same time range. Keep the original takes and leave the choice of sound to the musician.
+4. Keep audio on the workstation. Send compact measurements or MIDI to the client. No cloud audio service or model subscription is required by this server.
 
-| Tool | What it does |
-|------|-------------|
-| `parse_rpp_project` | Parse a `.rpp` Reaper project file into compact JSON: tempo, time signature, track names, item counts, and media source types. Works without Reaper installed. |
-| `generate_reascript` | Generate Lua ReaScripts for supported actions. Current actions: `list_tracks`, `read_project_state`, `create_track`, `create_midi_item`, and `import_midi_file`. |
-| `write_reascript_file` | Generate a supported Lua ReaScript and write it to disk for loading/running in REAPER. |
+## Tools
+
+| MCP name | Purpose |
+|---|---|
+| `studio_bridge` | Inspect, mix, navigate, edit FX and MIDI, capture takes and render a preview. See [setup and operation reference](STUDIO_BRIDGE.md). |
+| `analyze_audio` | Local sample peak, RMS, integrated loudness, frequency bands and stereo correlation. |
+| `hum_to_midi` | Track one pitched voice with pYIN. Write a new MIDI file with the requested tempo and meter. |
+| `parse_rpp_project_tool` | Inspect the saved RPP without opening REAPER. Unsaved edits are not visible. |
+| `generate_reascript_tool`, `write_reascript_file_tool` | Generate standalone Lua for review or manual use. |
+
+Use a trusted local client only. The bridge is read-only by default; that does not sandbox other tools or restrict what the client can do with local files. The live bridge targets macOS. Start REAPER yourself.
 
 ## Install
 
@@ -18,7 +27,7 @@ This is the first working slice of the Reaper layer for the Asian Sentry agentic
 cd reascript-mcp
 python3 -m venv .venv
 source .venv/bin/activate
-pip install -e '.[dev]'
+pip install -e '.[audio,dev]'
 ```
 
 ## Run tests
@@ -27,7 +36,7 @@ pip install -e '.[dev]'
 python -m pytest -q
 ```
 
-Current status: 12 tests passing.
+The dev extra runs Lua 5.4 against a simulated host. Exercise recording and undo in a disposable project before working on a song.
 
 ## Use as MCP server
 
@@ -63,10 +72,3 @@ print(script["script"])
 from reascript_mcp.tools.write_reascript_file import write_reascript_file
 write_reascript_file("list_tracks", {"output_path": "tracks.json"})
 ```
-
-## Next build slices
-
-1. Add a Reaper CLI smoke harness that runs against a disposable config/project and exits cleanly.
-2. Add more project-control scripts: create tracks, rename tracks, import MIDI, set tempo map, add markers/regions.
-3. Expand structured state readback scripts beyond `read_project_state`: MIDI note contents, routing/sends, FX parameter snapshots, and render metadata.
-4. Connect this to the common musical data model so music21/mido/ReaScript reference the same musical locations.

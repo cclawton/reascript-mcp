@@ -1,0 +1,101 @@
+"""Exercise the shipped Lua against a fake host, never the running DAW."""
+from pathlib import Path
+import pytest
+from reascript_mcp import bridge
+
+
+def test_round_trip(tmp_path, monkeypatch):
+    LuaRuntime = pytest.importorskip("lupa.lua54").LuaRuntime
+    vm = LuaRuntime()
+    vm.globals().home = str(tmp_path)
+    directory = tmp_path / ".reascript-mcp"
+    directory.mkdir(mode=0o700)
+    project = tmp_path / "song.RPP"
+    project.touch()
+    vm.globals().project = str(project)
+    session = "a" * 32
+    (directory / "session").write_text(session)
+    vm.execute(r'''
+    os.getenv = function() return home end
+    now, state, depth = 0, 0, 0
+    track = {B_MUTE=0,D_VOL=1}
+    reaper = {
+      defer=function(fn) tick=fn end,
+      time_precise=function() now=now+1; return now end,
+      EnumProjects=function() return 1,project end,
+      CountTracks=function() return 1 end, GetTrack=function() return track end,
+      GetTrackGUID=function() return "{123E4567-E89B-12D3-A456-426614174000}" end,
+      GetSetMediaTrackInfo_String=function() return true, 'A"B' end,
+      GetPlayStateEx=function() return state end, IsProjectDirty=function() return 0 end,
+      ValidatePtr2=function() return true end,
+      GetMediaTrackInfo_Value=function(t,k) return t[k] end,
+      SetMediaTrackInfo_Value=function(t,k,v) if not failed then t[k]=v end; return true end,
+      Undo_BeginBlock2=function() depth=depth+1 end,
+      Undo_EndBlock2=function() depth=depth-1 end
+    }
+    ''')
+    vm.execute(Path(bridge.__file__).with_suffix(".lua").read_text())
+    monkeypatch.setattr(bridge, "_pause", lambda: vm.globals().tick())
+    def send(*args):
+        return bridge.command(str(project), *args, execute=True, directory=directory)
+    vm.execute("""
+      reaper.GetPlayState=function() return state end
+      reaper.GetCursorPosition=function() return 0 end
+      reaper.GetCursorPositionEx=function() return 0 end
+      reaper.GetSet_LoopTimeRange2=function() return 0,0 end
+      reaper.GetSetRepeatEx=function() return 0 end
+      reaper.TrackFX_GetCount=function() return 0 end
+      reaper.CountTrackMediaItems=function() return 0 end
+    """)
+    info = send()
+    assert info["tracks"][0]["name"] == 'A"B'
+    guid = info["tracks"][0]["guid"]
+    assert send("mute", guid, True)["status"] == "error"
+    assert send("transport")["playing"] is False
+    assert send("fx_list",guid)["fx"] == []
+    assert send("takes",guid)["takes"] == []
+    assert "read-only" in send("play")["error"]
+    (directory / "writable").write_text(session)
+    vm.execute(Path(bridge.__file__).with_suffix(".lua").read_text())
+    vm.globals().state = 4
+    assert "recording" in send("mute", guid, True)["error"]
+    vm.globals().state = 0
+    vm.globals().project = "other"
+    assert "wrong" in send("mute", guid, True)["error"]
+    vm.globals().project = str(project)
+    assert send("mute", guid, True)["before"] == 0
+    assert send()["tracks"][0]["mute"] is True
+    assert send("volume_db", guid, -6)["after"] == pytest.approx(10**(-6/20))
+    vm.globals().failed = True
+    assert "verification" in send("mute", guid, False)["error"]
+    assert vm.globals().depth == 0
+    vm.execute("""
+      reaper.ValidatePtr=function() return true end
+      reaper.EnumProjects=function(i) if i==-1 or i==0 then return 1,project elseif i==1 then return 2,'other' end end
+      reaper.GetPlayStateEx=function(p) if p==2 then return other end return state end
+      reaper.GetNumAudioInputs=function() return 2 end
+      other=4; stops=0; failed=false
+      track.I_RECARM=1; track.I_RECMODE=1; track.I_RECMON=0; track.I_RECINPUT=-1
+      reaper.Main_OnCommandEx=function(op)
+        if op==1013 then state=4 else stops=stops+1; if stops>1 then state=0 end end
+      end
+    """)
+    assert 'recording' in send('bounce','',[0,1])['error']
+    vm.globals().other = 0
+    assert send('record',guid,30)['status']=='error'
+    vm.globals().track.I_RECARM = 0
+    assert send('arm',guid,0)['status']=='ok'
+    vm.globals().track.I_RECINPUT = 1
+    assert send('record',guid,30)['status']=='error'
+    vm.globals().track.I_RECINPUT = 0
+    assert send('record',guid,30)['status']=='ok'
+    vm.globals().now += 40
+    vm.globals().tick()
+    assert vm.globals().state == 4 and vm.globals().stops == 1
+    vm.globals().failed = True
+    vm.globals().tick()
+    assert vm.globals().state == 0 and vm.globals().track.I_RECARM == 1
+    vm.globals().failed = False
+    vm.globals().tick()
+    assert vm.globals().track.I_RECARM == 0
+    assert send("stop")["status"] == "ok"
