@@ -1,5 +1,7 @@
 # reascript-mcp
 
+[MIT License](LICENSE)
+
 Control a running REAPER session from an MCP client, or inspect a saved project offline. The musician supplies the performance and decides what stays. REAPER handles audio and edits. Python measures renders and turns a solo hum into editable MIDI.
 
 ## Try it without a DAW or an AI account
