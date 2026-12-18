@@ -108,8 +108,23 @@ def transcribe(path, output, bpm=120, numerator=7, denominator=4):
     if not voiced.any():
         raise ValueError("no pitched content found (silent or unvoiced)")
     midi = np.where(voiced, 69 + 12 * np.log2(np.where(voiced, f0, 440.0) / 440.0), 0)
-    midi = np.round(medfilt(midi, 5))
-    midi = np.where(medfilt(voiced.astype(float), 5) > 0.5, midi, 0)
+    # Singer's tuning offset (circular mean of fractional semitones), removed before rounding.
+    z = np.exp(2j * np.pi * midi[voiced]).mean()
+    # With no clear tuning centre, the angle is unstable. Keep the A440 grid.
+    offset = float(np.angle(z) / (2 * np.pi)) if abs(z) > 0.05 else 0.0
+    midi = np.where(voiced, midi - offset, 0)
+    # One vibrato cycle (~190 ms) of smoothing, within each voiced run only.
+    out, i = np.zeros_like(midi), 0
+    while i < len(midi):
+        j = i
+        while j < len(midi) and voiced[j] == voiced[i]:
+            j += 1
+        if voiced[i]:
+            k = min(17, (j - i) if (j - i) % 2 else (j - i) - 1)
+            seg = np.pad(midi[i:j], max(k, 1) // 2, mode="edge")
+            out[i:j] = np.round([np.median(seg[q:q + max(k, 1)]) for q in range(j - i)])
+        i = j
+    midi = np.where(medfilt(voiced.astype(float), 5) > 0.5, out, 0)
 
     hop_s = hop / sr
     notes = [n for n in _segments(midi, hop_s) if n[2] - n[1] >= 0.08]  # drop glitches
@@ -146,7 +161,7 @@ def transcribe(path, output, bpm=120, numerator=7, denominator=4):
     with open(output, "xb") as fh:  # exclusive create; never overwrite
         mid.save(file=fh)
 
-    return {"output": str(output), "bpm": bpm,
+    return {"output": str(output), "bpm": bpm, "tuning_offset_cents": offset * 100,
             "time_signature": [numerator, denominator],
             "notes": [{"pitch": int(p), "start": round(float(s), 4),
                        "end": round(float(e), 4)} for p, s, e in merged]}

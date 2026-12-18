@@ -23,6 +23,10 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 - [ ] Add a repeatable disposable-host test for recording, render restoration and undo. Fake-host success does not prove the audio hardware works.
 - [ ] Test linked versus embedded MIDI sources and document how external edits affect each.
 
+## Implemented
+
+- [x] Hum-to-MIDI: compensate for tuning and smooth vibrato within voiced runs. Six synthetic cases pass. Before merging, check 5–10 real solo hums, including a fast joined phrase.
+
 ## Done when
 
 A repeatable example works through the client, not only through a one-off script. Include failure cases, actual readback, undo where relevant and setup instructions. [Report a missing workflow](https://github.com/cclawton/reascript-mcp/issues/new?template=studio-test.md).
