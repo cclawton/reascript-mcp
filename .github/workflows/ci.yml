@@ -1,0 +1,51 @@
+name: Studio CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Installed package / Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.11', '3.12', '3.13', '3.14']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install package with audio and test dependencies
+        run: |
+          python -m pip install '.[audio,dev]'
+          python -m pip check
+      - name: Check installed Lua resource and optional dependencies
+        run: |
+          python -I -c 'from importlib.resources import files; import librosa, lupa.lua54, mido, numpy, pyloudnorm, soundfile; from reascript_mcp.server import mcp; assert mcp and files("reascript_mcp").joinpath("bridge.lua").is_file()'
+      - name: Run tests against the installation, not src
+        run: python -I -m pytest -c /dev/null --import-mode=importlib -q -rs tests
+
+  security:
+    name: Python security scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.13'
+      - run: python -m pip install bandit==1.9.4
+      - run: python -m bandit -r src --severity-level medium --confidence-level medium
