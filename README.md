@@ -2,6 +2,23 @@
 
 Control a running REAPER session from an MCP client, or inspect a saved project offline. The musician supplies the performance and decides what stays. REAPER handles audio and edits. Python measures renders and turns a solo hum into editable MIDI.
 
+## Try it without a DAW or an AI account
+
+Start here if you want to help test. On macOS, use Git and Python 3.11 or newer. No plugin, audio interface, model key or personal project needed. The server uses Unix `fcntl`; native Windows is not supported by this setup.
+
+```bash
+git clone https://github.com/cclawton/reascript-mcp.git
+cd reascript-mcp
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -e .
+python -c 'from reascript_mcp.tools.parse_rpp_project import parse_rpp_project; print(parse_rpp_project("examples/First Session.RPP")["summary"])'
+```
+
+Expected: `First Session.RPP: 2 tracks, 1 media items, 120 BPM, 7/4`. This tests the saved-file parser, not live DAW control. The [sample](examples/First%20Session.RPP) contains two MIDI notes and no instrument, so silence on playback is expected.
+
+**Next:** [Connect an MCP client and try a read-only session](docs/TRY_IT.md) · [How I run the studio](docs/STUDIO.md) · [What still needs building](TODO.md) · [Report a test result](https://github.com/cclawton/reascript-mcp/issues/new?template=studio-test.md)
+
 ## Studio strategy
 
 1. Read the active session before changing it. Match the exact project path and track GUID, not the selection or the order of tracks.
@@ -21,13 +38,12 @@ Control a running REAPER session from an MCP client, or inspect a saved project 
 
 Use a trusted local client only. The bridge is read-only by default; that does not sandbox other tools or restrict what the client can do with local files. The live bridge targets macOS. Start REAPER yourself.
 
-## Install
+## Optional audio and development dependencies
+
+In the activated environment above, install both extras for the full test suite:
 
 ```bash
-cd reascript-mcp
-python3 -m venv .venv
-source .venv/bin/activate
-pip install -e '.[audio,dev]'
+python -m pip install -e '.[audio,dev]'
 ```
 
 ## Run tests

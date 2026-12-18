@@ -14,7 +14,7 @@ All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `
 - `fx_list` returns FX GUIDs, current host preset and counts. `params` [fxGUID,offset] reads up to 32. `set_param` [fxGUID,index,normalizedValue] and `set_preset` [fxGUID,exactName] apply to host-exposed controls only. Re-read parameters after a preset change. Stepped controls can round and report a mismatch after changing.
 - `takes` lists active MIDI takes. `notes` [takeGUID,offset] reads up to 64. `insert_note` [takeGUID,start,end,channel,pitch,velocity]. `edit_note` [takeGUID,index,expectedStart,expectedEnd,channel,expectedPitch,expectedVelocity,newStart,newEnd,newPitch,newVelocity]. Use absolute take PPQ ticks, zero-based indexes and channels. Re-read after sorting. Avoid shared or looping items; support is for simple unlocked unlooped MIDI only.
 
- The older standalone `run_in_reaper_tool` is separate and not subject to these protections; do not use it for live sessions.
+Standalone generated Lua is not protected by the bridge. Review it before use. This server does not expose an arbitrary Lua execution tool.
 
 Same-user local mailbox ~/.reascript-mcp (0700), serialized Python requests, short expiry, per-request receipts. Not a sandbox against other apps running as you. Remove the session file to disarm. No network listener. Run `uv run --extra dev --extra audio python -m pytest -q` for the Lua 5.4 fake-host tests as well as Python tests.
 
