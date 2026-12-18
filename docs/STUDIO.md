@@ -41,6 +41,10 @@ In one local trial Flash finished first but misread `MIDI_GetNote`; Ergo passed 
 
 I have used session-specific Lua to build mixed-metre arrangements, clone independent takes and audition alternative sections. These are **not** single commands in the published server. The [backlog](../TODO.md) tracks the gaps. A capability is ready when another person can repeat it with documented tools, without my script or song files.
 
+## Optional mixing tools
+
+See [the two-bridge trial](MIXING_TRIAL.md) for a reproducible comparison with `mthines/reaper-mcp`. It is not installed by this package. Run one bridge at a time.
+
 ## Sharing changes
 
 For each reusable improvement: update the operation reference, add a small synthetic test, try it from a clean install, then update the backlog. Keep songs, device IDs, authentication files, local paths, proprietary presets and private conversations out of test reports. A model release alone is not a reason to change the defaults.
