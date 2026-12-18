@@ -11,7 +11,9 @@ Only in a disposable test project: use `prepare(writable=True)` before starting 
 All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `execute:true` and writable session required for changes including transport. `stop` ends the bridge; `halt` stops playback. Do not treat a timeout as a failed edit. Recording blocks edits.
 
 - `transport` reads playback, repeat, cursor and loop. `play`, `halt`, `repeat` (boolean), `cursor` (seconds), `marker` (numeric ID), `loop` ([first,last] 1-based inclusive measures; enables repeat). Cursor moves do not seek running playback. Transport is not covered by edit undo.
-- `fx_list` returns FX GUIDs, current host preset and counts. `params` [fxGUID,offset] reads up to 32. `set_param` [fxGUID,index,normalizedValue] and `set_preset` [fxGUID,exactName] apply to host-exposed controls only. Re-read parameters after a preset change. Stepped controls can round and report a mismatch after changing.
+- `fx_list` returns FX GUIDs, host presets, counts, `enabled` (false means bypassed) and `offline`. Check both flags before diagnosing a processor.
+- `params` [fxGUID,offset] reads up to 32 parameters. Each has a normalized `value` and the host's formatted `display` string. This can be empty or unitless; don't infer units.
+- `set_param` [fxGUID,index,normalizedValue] returns the verified normalized `value` and `display.before` and `display.after`. Stepped controls can round and report a mismatch after changing. `set_preset` [fxGUID,exactName] applies a host preset. Re-read parameters after a preset change.
 - `takes` lists active MIDI takes. `notes` [takeGUID,offset] reads up to 64. `insert_note` [takeGUID,start,end,channel,pitch,velocity]. `edit_note` [takeGUID,index,expectedStart,expectedEnd,channel,expectedPitch,expectedVelocity,newStart,newEnd,newPitch,newVelocity]. Use absolute take PPQ ticks, zero-based indexes and channels. Re-read after sorting. Avoid shared or looping items; support is for simple unlocked unlooped MIDI only.
 
 Standalone generated Lua is not protected by the bridge. Review it before use. This server does not expose an arbitrary Lua execution tool.

@@ -251,6 +251,10 @@ local function fx(proj, tr, op, a)
     assert(n and n % 1 == 0 and n >= 0, what .. " must be a non-negative integer")
     return math.floor(n)
   end
+  local function display(i, p)
+    local _, text = reaper.TrackFX_GetFormattedParamValue(tr, i, p, "")
+    return jstr(text or "")
+  end
   local function presets(i)
     local _, n = reaper.TrackFX_GetPresetIndex(tr, i)
     return n or 0
@@ -262,9 +266,10 @@ local function fx(proj, tr, op, a)
       local _, name = reaper.TrackFX_GetFXName(tr, i, "")
       local _, preset = reaper.TrackFX_GetPreset(tr, i, "")
       items[#items + 1] = string.format(
-        '{"index":%d,"guid":%s,"name":%s,"preset":%s,"preset_count":%s,"param_count":%s}',
+        '{"index":%d,"guid":%s,"name":%s,"preset":%s,"preset_count":%s,"param_count":%s,"enabled":%s,"offline":%s}',
         i, jstr(reaper.TrackFX_GetFXGUID(tr, i)), jstr(name), jstr(preset or ""),
-        jnum(presets(i)), jnum(reaper.TrackFX_GetNumParams(tr, i)))
+        jnum(presets(i)), jnum(reaper.TrackFX_GetNumParams(tr, i)),
+        tostring(reaper.TrackFX_GetEnabled(tr, i)), tostring(reaper.TrackFX_GetOffline(tr, i)))
     end
     return ',"fx_count":' .. #items .. ',"fx":[' .. table.concat(items, ",") .. "]"
 
@@ -276,8 +281,8 @@ local function fx(proj, tr, op, a)
     local items = {}
     for p = start, math.min(start + 32, total) - 1 do
       local _, name = reaper.TrackFX_GetParamName(tr, i, p, "")
-      items[#items + 1] = string.format('{"index":%d,"name":%s,"value":%s}',
-        p, jstr(name), jnum(reaper.TrackFX_GetParamNormalized(tr, i, p)))
+      items[#items + 1] = string.format('{"index":%d,"name":%s,"value":%s,"display":%s}',
+        p, jstr(name), jnum(reaper.TrackFX_GetParamNormalized(tr, i, p)), display(i, p))
     end
     return string.format(',"param_count":%d,"start":%d,"params":[%s]',
       total, start, table.concat(items, ","))
@@ -288,6 +293,7 @@ local function fx(proj, tr, op, a)
     local v = tonumber(a[3])
     assert(v and v >= 0 and v <= 1, "value must be a number in [0,1]")
     assert(p < reaper.TrackFX_GetNumParams(tr, i), "param index out of range")
+    local before = display(i, p)
     local got
     undo(proj, "MCP: set FX param", function()
       assert(reaper.TrackFX_SetParamNormalized(tr, i, p, v), "SetParamNormalized failed")
@@ -295,7 +301,8 @@ local function fx(proj, tr, op, a)
     end)
     assert(got and math.abs(got - v) <= 0.00001, "readback mismatch: wanted " .. v .. " got " .. tostring(got))
     local _, name = reaper.TrackFX_GetParamName(tr, i, p, "")
-    return string.format(',"param":%d,"name":%s,"value":%s', p, jstr(name), jnum(got))
+    return string.format(',"param":%d,"name":%s,"value":%s,"display":{"before":%s,"after":%s}',
+      p, jstr(name), jnum(got), before, display(i, p))
 
   elseif op == "set_preset" then
     local i = find(a[1])

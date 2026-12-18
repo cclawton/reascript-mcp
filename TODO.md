@@ -25,6 +25,8 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 
 ## Implemented
 
+- [x] Expose bypass, offline and formatted FX values. Tested in a disposable project with ReaEQ, Analog Lab V and Helix Native. ReaEQ gain readback and restoration passed; visually comparing the native windows is still pending.
+
 - [x] Hum-to-MIDI: compensate for tuning and smooth vibrato within voiced runs. Six synthetic cases pass. Before merging, check 5–10 real solo hums, including a fast joined phrase.
 
 ## Done when

@@ -4,7 +4,8 @@ import pytest
 from reascript_mcp import bridge
 
 
-def test_round_trip(tmp_path, monkeypatch):
+@pytest.fixture
+def host(tmp_path, monkeypatch):
     LuaRuntime = pytest.importorskip("lupa.lua54").LuaRuntime
     vm = LuaRuntime()
     vm.globals().home = str(tmp_path)
@@ -47,6 +48,54 @@ def test_round_trip(tmp_path, monkeypatch):
       reaper.TrackFX_GetCount=function() return 0 end
       reaper.CountTrackMediaItems=function() return 0 end
     """)
+    def enable_writes():
+        (directory / "writable").write_text(session)
+        vm.execute(Path(bridge.__file__).with_suffix(".lua").read_text())
+    return vm, send, enable_writes, project
+
+
+def test_fx_state_and_display(host):
+    vm, send, enable_writes, _ = host
+    guid = send()["tracks"][0]["guid"]
+    vm.execute("""
+      local r = reaper
+      local value = .43
+      r.TrackFX_GetCount=function() return 3 end
+      r.TrackFX_GetFXGUID=function(_,i) return '{123E4567-E89B-12D3-A456-42661417401'..i..'}' end
+      r.TrackFX_GetFXName=function() return true,'Test FX' end
+      r.TrackFX_GetPreset=function() return false,'' end
+      r.TrackFX_GetPresetIndex=function() return -1,0 end
+      r.TrackFX_GetNumParams=function() return 2 end
+      r.TrackFX_GetEnabled=function(_,i) return i~=1 end
+      r.TrackFX_GetOffline=function(_,i) return i==2 end
+      r.TrackFX_GetParamName=function(_,i,p) return true,'Control '..p end
+      r.TrackFX_GetParamNormalized=function() return value end
+      r.TrackFX_GetFormattedParamValue=function(_,i,p,buf)
+        assert(buf=='')
+        if p==1 then return false,'' end
+        return true,value==.43 and '2.4 kHz' or '"wide"'
+      end
+      r.TrackFX_SetParamNormalized=function(_,i,p,v) value=v; return true end
+    """)
+    fx = send("fx_list", guid)["fx"]
+    assert [(f["enabled"], f["offline"]) for f in fx] == [
+        (True, False), (False, False), (True, True)]
+    target = fx[0]["guid"]
+    params = send("params", guid, [target, 0])["params"]
+    assert [p["display"] for p in params] == ["2.4 kHz", ""]
+    assert params[0]["value"] == .43
+    change = [target, 0, .5]
+    assert "read-only" in send("set_param", guid, change)["error"]
+    enable_writes()
+    result = send("set_param", guid, change)
+    assert result["value"] == .5
+    assert result["display"] == {"before": "2.4 kHz", "after": '"wide"'}
+    assert send("params", guid, [target, 0])["params"][0]["display"] == '"wide"'
+    assert vm.globals().depth == 0
+
+
+def test_round_trip(host):
+    vm, send, enable_writes, project = host
     info = send()
     assert info["tracks"][0]["name"] == 'A"B'
     guid = info["tracks"][0]["guid"]
@@ -55,8 +104,7 @@ def test_round_trip(tmp_path, monkeypatch):
     assert send("fx_list",guid)["fx"] == []
     assert send("takes",guid)["takes"] == []
     assert "read-only" in send("play")["error"]
-    (directory / "writable").write_text(session)
-    vm.execute(Path(bridge.__file__).with_suffix(".lua").read_text())
+    enable_writes()
     vm.globals().state = 4
     assert "recording" in send("mute", guid, True)["error"]
     vm.globals().state = 0
