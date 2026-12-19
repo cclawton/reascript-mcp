@@ -54,6 +54,88 @@ def host(tmp_path, monkeypatch):
     return vm, send, enable_writes, project
 
 
+@pytest.fixture
+def batch_host(host):
+    vm, send, enable, _ = host
+    g = send()["tracks"][0]["guid"]
+    items = [dict(track_guid=g, name='A "guide"', start_qn=start, length_qn=3,
+                  notes=[[0, .5, 0, 60, 96], [0, 1, 0, 64, 88]]) for start in (0, 3)]
+    vm.execute("""
+      local r=reaper
+      items,blocks={},0
+      r.EnumProjects=function(i) if i<=0 then return 1,project end end
+      r.TimeMap2_QNToTime=function(_,qn) return qn/2 end
+      r.Undo_BeginBlock2=function() blocks=blocks+1;depth=depth+1 end
+      r.CountTrackMediaItems=function() return #items end
+      r.GetTrackMediaItem=function(_,i) return items[i+1] end
+      r.GetMediaItemInfo_Value=function(it,k) return it[k] end
+      r.SetMediaItemInfo_Value=function(it,k,v) it[k]=v;return true end
+      r.CreateNewMIDIItemInProj=function(t,s,e,qn)
+        assert(t==track and qn)
+        local it={D_POSITION=s/2,D_LENGTH=(e-s)/2,notes={},GUID='id'..#items}
+        table.insert(items,it);return it
+      end
+      r.DeleteTrackMediaItem=function(t,it)
+        if refuse or items[#items]~=it then return false end
+        table.remove(items);return true
+      end
+      r.GetActiveTake=function(it) return it end
+      r.TakeIsMIDI=function() return true end
+      r.GetSetMediaItemTakeInfo_String=function(t,k,s,set)
+        if set then t[k]=s end;return true,t[k]
+      end
+      r.MIDI_GetPPQPosFromProjQN=function(t,q) return (q-2*t.D_POSITION)*480 end
+      r.MIDI_InsertNote=function(t,sel,mute,s,e,c,p,v)
+        if fail_insert and #items==2 then return false end
+        table.insert(t.notes,{sel,mute,s,e,c,p,v});return true
+      end
+      r.MIDI_Sort=function(t) table.sort(t.notes,function(a,b) return a[6]>b[6] end) end
+      r.MIDI_CountEvts=function(t) return 1,#t.notes end
+      r.MIDI_GetNote=function(t,i)
+        if corrupt and #items==2 then t.notes[i+1][7]=1 end
+        return true,table.unpack(t.notes[i+1])
+      end
+      r.UpdateArrange=function() end
+    """)
+    return vm.globals(), lambda: send('batch_midi', '', items), enable, items
+
+
+def test_batch_preflight(batch_host):
+    state, apply, enable, items = batch_host
+    assert 'read-only' in apply()['error']
+    enable()
+    state.state = 1
+    assert 'stopped' in apply()['error']
+    state.state = 0
+    items[1]['track_guid'] = '{00000000-0000-0000-0000-000000000000}'
+    assert 'track not found' in apply()['error']
+    assert state.blocks == 0 and len(state['items']) == 0
+
+
+def test_batch_one_block_and_replay_refusal(batch_host):
+    state, apply, enable, items = batch_host
+    enable()
+    result = apply()
+    assert result['status'] == 'ok', result
+    assert [i['note_count'] for i in result['items']] == [2, 2]
+    assert result['items'][0]['name'] == items[0]['name']
+    assert state['items'][2].notes[2][4] == 240
+    assert 'overlap' in apply()['error']
+    assert state.blocks == 1 and state.depth == 0 and len(state['items']) == 2
+
+
+@pytest.mark.parametrize('failure', ['fail_insert', 'corrupt'])
+def test_batch_rollback(batch_host, failure):
+    state, apply, enable, _ = batch_host
+    enable()
+    state[failure] = True
+    assert 'rolled back' in apply()['error']
+    assert len(state['items']) == 0 and state.depth == 0
+    state.refuse = True
+    assert 'rollback incomplete' in apply()['error']
+    assert state.depth == 0
+
+
 def test_health_is_read_only_and_reports_capabilities(host):
     vm, send, enable_writes, project = host
     directory = project.parent / '.reascript-mcp'
