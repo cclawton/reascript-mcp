@@ -159,6 +159,44 @@ def _encode(op, value):
     return '\t'.join(fields) or '-'
 
 
+def _dialog():
+    # Only disclose a recognised warning; never return arbitrary window titles.
+    try:
+        import Quartz
+        windows = Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        for window in windows or ():
+            if (window.get('kCGWindowOwnerName') == 'REAPER' and
+                    window.get('kCGWindowName') == 'Project Load Warning'):
+                return 'Project Load Warning'
+    except Exception:
+        # A failed optional diagnostic must not hide the request ID.
+        return None
+    return None
+
+
+def _consume(reply, uid):
+    result = json.loads(reply.read_bytes())
+    if (not isinstance(result, dict) or result.get('id') != uid or
+            result.get('status') not in ('ok', 'error')):
+        raise ValueError('Invalid bridge receipt')
+    reply.unlink()
+    return result
+
+
+def receipt(request_id, *, directory=ROOT):
+    if not isinstance(request_id, str) or not re.fullmatch('[a-f0-9]{32}', request_id):
+        raise ValueError('Expected a bridge request ID')
+    if directory.exists():
+        with _lock(directory):
+            reply = directory / (request_id + '.reply')
+            if reply.is_symlink():
+                raise ValueError('Invalid bridge receipt')
+            if reply.exists():
+                return _consume(reply, request_id)
+    return dict(status='unknown', id=request_id, error='Inspect before retrying.')
+
+
 def command(project_path, operation='inspect', track_guid='', value=None, execute=False, *, directory=ROOT):
     if not isinstance(project_path, str) or re.search(r'[\r\n\0]', project_path):
         raise ValueError('Invalid project path')
@@ -211,12 +249,18 @@ def command(project_path, operation='inspect', track_guid='', value=None, execut
             tmp.replace(request)
             while time.monotonic() < end:
                 if reply.exists():
-                    result = json.loads(reply.read_bytes())
-                    if result.get('id') != uid or result.get('status') not in ('ok', 'error'):
-                        raise ValueError('Invalid bridge receipt')
-                    return result
+                    return _consume(reply, uid)
                 _pause()
-            return dict(status='timeout', id=uid, error='Outcome unknown. Inspect before retrying.')
+            # Compete atomically with Lua's rename, not an exists-then-delete check.
+            try:
+                request.unlink()
+            except FileNotFoundError:
+                outcome = 'unknown'
+                message = 'Check bridge_receipt and inspect before retrying.'
+            else:
+                outcome = 'cancelled'
+                message = 'Cancelled before the host claimed the request.'
+            return dict(status='timeout', id=uid, outcome=outcome, error=message, dialog=_dialog())
         finally:
-            for p in (request, tmp, reply):
+            for p in (request, tmp):
                 p.unlink(missing_ok=True)

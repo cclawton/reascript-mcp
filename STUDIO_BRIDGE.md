@@ -6,6 +6,12 @@ In a fresh `python -m reascript_mcp.server` MCP process use `studio_bridge` with
 
 Only in a disposable test project: use `prepare(writable=True)` before starting Lua, then `execute:true` to apply. Both required. Recheck active project before every edit. A successful edit returns before and after (linear gain or numeric mute). Use REAPER undo to reverse a changed value. On timeout or error inspect again; do not assume rollback or retry blindly. The bridge does not save the project. Recording writes media. Never arm a writable session on a live song without authorisation.
 
+## Recover a missing reply
+
+A `timeout` includes an `id` and an `outcome`. `cancelled` means the client removed the request before Lua claimed it. `unknown` means the edit may already have happened. Call `bridge_receipt` with `{"request_id":"<id from timeout>"}`. This consumes a matching late reply once, even after session rotation. An absent or already consumed receipt returns `unknown`, never proof of failure. Inspect the intended project before deciding what to do. Nothing automatically retries edits.
+
+On macOS, install `.[diagnostics]` to check for a visible REAPER **Project Load Warning** on timeout. `dialog: null` is inconclusive: window names may be hidden, localised or unavailable. Check REAPER yourself; the tool never dismisses a dialog.
+
 ## Check the connection before editing
 
 Check `tools/list` in your MCP client first. If `studio_bridge` is missing, check the client's server registration and tool filters. No Lua call can diagnose a server the client cannot see.
@@ -68,6 +74,12 @@ All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `
 Standalone generated Lua is not protected by the bridge. Review it before use. This server does not expose an arbitrary Lua execution tool.
 
 Same-user local mailbox ~/.reascript-mcp (0700), serialized Python requests, short expiry, per-request receipts. Not a sandbox against other apps running as you. Remove the session file to disarm. No network listener. Run `uv run --extra dev --extra audio python -m pytest -q` for the Lua 5.4 fake-host tests as well as Python tests.
+
+## Clone a saved project offline
+
+Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed copy may leave a partial directory.
+
+Use trusted local projects only. This is not a sandbox: plugin dependencies and embedded recording or render paths remain unchanged. Unsaved edits are not copied. Inspect paths before using the copy. Nothing opens in REAPER automatically.
 
 ## Render and measure
 
