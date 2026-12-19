@@ -1,6 +1,6 @@
 # reascript-mcp
 
-[MIT License](LICENSE)
+[MIT License](LICENSE) · [CI runs](https://github.com/cclawton/reascript-mcp/actions/workflows/ci.yml) · [Why two bridges?](docs/adr/0001-specialist-mixing-bridge.md)
 
 Control a running REAPER session from an MCP client, or inspect a saved project offline. The musician supplies the performance and decides what stays. REAPER handles audio and edits. Python measures renders and turns a solo hum into editable MIDI.
 
@@ -74,6 +74,18 @@ Example MCP config:
     }
   }
 }
+```
+
+## Checking a contribution
+
+Pull requests targeting `main` and pushes to `main` run [Studio CI](.github/workflows/ci.yml). GitHub installs the package on Linux with Python 3.11–3.14, checks for the packaged Lua script, then runs the tests with synthetic audio and a simulated REAPER host. A separate Bandit job checks Python code for findings of at least medium severity and confidence. CI does not run REAPER, test physical inputs or listen to a mix.
+
+To reproduce the installed-package tests in a fresh virtual environment on macOS or Linux:
+
+```sh
+python -m pip install '.[audio,dev]'
+python -m pip check
+python -I -m pytest -c /dev/null --import-mode=importlib -q -rs tests
 ```
 
 ## Direct Python examples
