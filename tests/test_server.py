@@ -7,6 +7,7 @@ def test_tool_registry_exposes_initial_reascript_tools() -> None:
         "parse_rpp_project",
         "generate_reascript",
         "write_reascript_file",
+        "bridge_receipt",
         "studio_bridge",
         "audition_ab",
         "guide_pair",

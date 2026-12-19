@@ -9,6 +9,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+diagnostics = ["pyobjc-framework-Quartz; sys_platform == 'darwin'"]
 audio = ["librosa>=0.11,<1", "numpy>=1.24", "scipy>=1.11", "pyloudnorm>=0.1.1", "soundfile>=0.12", "mido>=1.3"]
 dev = [
     "pytest>=8.0.0",
