@@ -19,6 +19,8 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 
 - [x] Export count-in, scratch rehearsal and backing-only WAVs with `guide_pair`.
 
+- [x] Compare two to six level-matched arrangements with `audition_set`.
+
 - [x] Audit arrangement sources and export matched A/B WAVs with a shared lead-in.
 
 - [x] Read bars and append metre changes. Checked 7/4 → 3/4 → 7/4 and two undos with a prior MIDI item in a muted sandbox.

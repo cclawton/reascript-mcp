@@ -10,6 +10,7 @@ def test_tool_registry_exposes_initial_reascript_tools() -> None:
         "audition_ab",
         "guide_pair",
         "analyze_audio",
+        "audition_set",
         "hum_to_midi",
     }
     assert _tool_registry["parse_rpp_project"]["description"]

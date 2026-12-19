@@ -111,3 +111,92 @@ def guide_pair(backing: str, scratch: str, output_dir: str, bpm: float,
             'backing.wav': np.concatenate((prefix, bed))}
     return dict(_export(output_dir, rate, pair), music_start_frame=len(prefix),
                 music_start_seconds=len(prefix)/rate)
+
+
+def audition_set(lead: str, variants: list[str], output_dir: str, seconds: float,
+                 starts: list[float] | None = None, gap: float = 1):
+    """Write matched A–F WAVs and a reel. Reel cues mark lead and variant starts in seconds."""
+    from contextlib import contextmanager
+    from tempfile import TemporaryFile
+
+    import numpy as np
+    import pyloudnorm as pyln
+    import soundfile as sf
+
+    count = len(variants)
+    if not 2 <= count <= 6:
+        raise ValueError('Expected 2–6 variants')
+    if not (.4 <= seconds <= 120 and 0 <= gap <= 120):
+        raise ValueError('Expected 0.4–120 seconds and a gap of 0–120s')
+    if starts is None:
+        starts = [0.] * count
+    if len(starts) != count or not all(0 <= x <= 120 for x in starts):
+        raise ValueError('Expected one offset of 0–120s per variant')
+    rate, (intro,) = _sources(lead)
+    lead_frames, channels = intro.shape
+    frames = round(seconds * rate)
+    offsets = [round(x * rate) for x in starts]
+    gap_frames = round(gap * rate)
+    stride = lead_frames + frames + gap_frames
+    root = Path(output_dir)
+
+    @contextmanager
+    def wav(path, length):
+        with path.open('xb') as stream, sf.SoundFile(
+            stream, 'w', rate, channels, subtype='FLOAT', format='WAV'
+        ) as dest:
+            yield dest
+        info = sf.info(path)
+        if (info.frames, info.channels, info.samplerate) != (length, channels, rate):
+            raise IOError(f'Check incomplete export in {root}')
+
+    # Snapshot each measured section on disk so RAM does not grow with the set
+    # and the samples cannot change between measurement and export.
+    levels, peaks = [], []
+    with TemporaryFile() as sections:
+        for path, offset in zip(variants, offsets):
+            sr, (clip,) = _sources(path)
+            if sr != rate or clip.shape[1] != channels:
+                raise ValueError('Match sample rates and channel counts')
+            part = clip[offset:offset+frames]
+            if len(part) != frames:
+                raise ValueError('Section exceeds source duration')
+            level = float(pyln.Meter(rate).integrated_loudness(part))
+            if not math.isfinite(level):
+                raise ValueError('Section has no measurable loudness')
+            levels.append(level)
+            peaks.append(float(np.abs(part).max()))
+            sections.write(memoryview(part))
+            del clip, part
+
+        gains = [min(levels) - level for level in levels]
+        scales = [10**(db/20) for db in gains]
+        peak = max(float(np.abs(intro).max()), *(p*s for p, s in zip(peaks, scales)))
+        common = min(1., .95 / peak)
+        intro *= common
+        sections.seek(0)
+        files = []
+        reel = root / 'comparison.wav'
+        root.mkdir(mode=0o700, exist_ok=False)
+        block_size = 65536
+        silence = np.zeros((min(gap_frames, block_size), channels), dtype=np.float32)
+        with wav(reel, count*stride - gap_frames) as comparison:
+            for label, scale in zip('ABCDEF', scales):
+                path = root / f'{label}.wav'
+                if files:
+                    for start in range(0, gap_frames, block_size):
+                        comparison.write(silence[:gap_frames-start])
+                with wav(path, lead_frames + frames) as individual:
+                    individual.write(intro)
+                    comparison.write(intro)
+                    for start in range(0, frames, block_size):
+                        n = min(block_size, frames - start)
+                        block = np.fromfile(sections, np.float32, n*channels).reshape(n, channels)
+                        block *= common * scale
+                        individual.write(block)
+                        comparison.write(block)
+                files.append(str(path))
+    return dict(files=files, reel=str(reel), rate=rate, common_gain=common,
+                lead_frames=lead_frames, start_frames=offsets, source_lufs=levels, gain_db=gains,
+                cue_seconds=[i*stride/rate for i in range(count)],
+                variant_seconds=[(i*stride + lead_frames)/rate for i in range(count)])
