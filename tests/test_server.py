@@ -7,6 +7,7 @@ def test_tool_registry_exposes_initial_reascript_tools() -> None:
         "generate_reascript",
         "write_reascript_file",
         "studio_bridge",
+        "audition_ab",
         "analyze_audio",
         "hum_to_midi",
     }

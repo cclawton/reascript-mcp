@@ -10,6 +10,7 @@ try:
 except ImportError:  # Allows pure unit tests without the MCP package installed.
     FastMCP = None  # type: ignore[assignment]
 
+from .audition import audition_ab
 from .bridge import command
 from .audio import analyze, transcribe
 from .tools.generate_reascript import generate_reascript
@@ -17,6 +18,7 @@ from .tools.parse_rpp_project import parse_rpp_project
 from .tools.write_reascript_file import write_reascript_file
 
 _tool_registry: dict[str, dict[str, Any]] = {
+    "audition_ab": {"description": "Compare arrangements at matched loudness", "fn": audition_ab},
     "analyze_audio": {"description": "Measure local audio", "fn": analyze},
     "hum_to_midi": {"description": "Transcribe one voice locally", "fn": transcribe},
     "studio_bridge": {"description": "Inspect or adjust the active project.", "fn": command},
@@ -37,6 +39,7 @@ _tool_registry: dict[str, dict[str, Any]] = {
 mcp = FastMCP("reascript-mcp") if FastMCP is not None else None
 
 if mcp is not None:
+    mcp.tool()(audition_ab)
 
     @mcp.tool()
     def analyze_audio(path: str) -> str:
@@ -57,6 +60,7 @@ if mcp is not None:
         fx_list, params [fxGUID,start], set_param [fxGUID,index,0..1], set_preset [fxGUID,name].
         takes, notes [takeGUID,start], insert_note [takeGUID,startPPQ,endPPQ,channel,pitch,velocity],
         edit_note [takeGUID,index,oldStart,oldEnd,channel,oldPitch,oldVelocity,start,end,pitch,velocity].
+        arrangement_sources: audit item locks, shared MIDI pools and take offsets.
         metre: bar number (1-based). add_metre: [bar,numerator,denominator] after all media and markers.
         batch_midi: omit outer track_guid. value is 1..32 {track_guid,name,start_qn,length_qn,
         notes:[[start,end,channel,pitch,velocity],...]} items. Absolute item start, relative note

@@ -816,6 +816,41 @@ local function metre(proj, _, op, args)
                        bar,jnum(t),jnum(q),n,d,jnum(bpm))
 end
 
+local function arrangement_sources(proj)
+  local r, rows, counts = reaper, {}, {}
+  local size = r.CountMediaItems(proj)
+  assert(size <= 512, 'audit supports up to 512 items')
+  for i=0,size-1 do
+    local it = r.GetMediaItem(proj,i)
+    local ok, chunk = r.GetItemStateChunk(it,'',false)
+    assert(ok, 'cannot verify item pools')
+    local ids, takes = {}, {}
+    for id in chunk:gmatch('POOLEDEVTS%s+({[%x%-]+})') do
+      local key = id:upper()
+      ids[key] = true
+      counts[key] = (counts[key] or 0)+1
+    end
+    for j=0,r.CountTakes(it)-1 do
+      local tk = assert(r.GetTake(it,j), 'missing take')
+      local valid, guid = r.GetSetMediaItemTakeInfo_String(tk,'GUID','',false)
+      assert(valid,'missing take GUID')
+      takes[#takes+1] = string.format('{"guid":%s,"offset":%s}',jstr(guid),
+                                     jnum(r.GetMediaItemTakeInfo_Value(tk,'D_STARTOFFS')))
+    end
+    rows[i+1] = {ids=ids, takes=table.concat(takes,','),
+                 locked=r.GetMediaItemInfo_Value(it,'C_LOCK')~=0,
+                 position=r.GetMediaItemInfo_Value(it,'D_POSITION')}
+  end
+  local result = {}
+  for i,row in ipairs(rows) do
+    local shared = false
+    for id in pairs(row.ids) do if counts[id]>1 then shared=true end end
+    result[i] = string.format('{"position":%s,"locked":%s,"shared_pool":%s,"takes":[%s]}',
+                              jnum(row.position),tostring(row.locked),tostring(shared),row.takes)
+  end
+  return ',"items":['..table.concat(result,',')..']'
+end
+
 local handlers = {}
 local function health(proj)
   local names = {}
@@ -828,11 +863,11 @@ local function health(proj)
     table.concat(names, ","), tostring(writable), tostring(reaper.GetPlayStateEx(proj) & 4 ~= 0))
 end
 
-handlers={metre=metre,add_metre=metre,batch_midi=batch_midi,health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
+handlers={arrangement_sources=arrangement_sources,metre=metre,add_metre=metre,batch_midi=batch_midi,health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
   transport=transport,play=transport,halt=transport,loop=transport,
   cursor=transport,marker=transport,["repeat"]=transport,fx_list=fx,params=fx,
   set_param=fx,set_preset=fx,takes=midi,notes=midi,insert_note=midi,edit_note=midi}
-local reads={metre=true,health=true,inputs=true,recorded=true,transport=true,fx_list=true,params=true,takes=true,notes=true}
+local reads={arrangement_sources=true,metre=true,health=true,inputs=true,recorded=true,transport=true,fx_list=true,params=true,takes=true,notes=true}
 local function perform(proj,op,guid,value)
   local fn=handlers[op]
   if op=="bounce" then assert(not rec and not external_recording(),"recording in a project tab") end
@@ -843,7 +878,7 @@ local function perform(proj,op,guid,value)
   local args={}
   for arg in (value.."\t"):gmatch("([^\t]*)\t") do args[#args+1]=arg end
   local track
-  if fn~=metre and fn~=batch_midi and fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
+  if fn~=arrangement_sources and fn~=metre and fn~=batch_midi and fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
   return fn(proj,track,op,args)
 end
 

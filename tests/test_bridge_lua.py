@@ -315,3 +315,22 @@ def test_metre(host):
     assert [send('metre', '', i)['numerator'] for i in (8, 9, 17)] == [7, 3, 7]
     assert send('metre', '', 18)['start_qn'] == 87
     assert vm.globals().depth == 0
+
+def test_arrangement_sources(host):
+    vm, send, _, _ = host
+    vm.execute("""
+      local r=reaper
+      r.CountMediaItems=function() return 2 end
+      r.GetMediaItem=function(_,i) return i end
+      r.GetMediaItemInfo_Value=function(i,k) return k=='C_LOCK' and i or 2 end
+      r.GetItemStateChunk=function(i) return true,'POOLEDEVTS {'..(shared and 0 or i)..'}' end
+      r.CountTakes=function() return 1 end
+      r.GetTake=function(i) return i end
+      r.GetMediaItemTakeInfo_Value=function(i,k) return i+.25 end
+      r.GetSetMediaItemTakeInfo_String=function(i) return true,tostring(i) end
+    """)
+    items = send('arrangement_sources')['items']
+    assert not items[0]['shared_pool'] and items[1]['locked']
+    assert items[1]['takes'][0]['offset'] == 1.25
+    vm.globals().shared = True
+    assert all(it['shared_pool'] for it in send('arrangement_sources')['items'])

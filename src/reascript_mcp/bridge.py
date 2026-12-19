@@ -38,8 +38,8 @@ def prepare(*, writable=False, directory=ROOT):
     return Path(__file__).with_suffix('.lua')
 
 
-READ = {'metre', 'health', 'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
-SCHEMA = {'metre': 'i', 'add_metre': 'iii', 'batch_midi': 'batch', 'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
+READ = {'arrangement_sources', 'metre', 'health', 'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
+SCHEMA = {'arrangement_sources': '', 'metre': 'i', 'add_metre': 'iii', 'batch_midi': 'batch', 'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
           'transport':'', 'play':'', 'halt':'', 'cursor':'s', 'marker':'i', 'loop':'ii',
           'repeat':'b', 'fx_list':'', 'params':'gi', 'set_param':'gif', 'set_preset':'gt',
           'takes':'', 'notes':'gi', 'insert_note':'giicpv', 'edit_note':'giiicpviipv'}
