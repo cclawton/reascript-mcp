@@ -4,7 +4,6 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 
 ## From recent sessions
 
-- [ ] Create several named MIDI items in one validated batch. Reject the whole request on a bad target; verify one undo restores every item.
 - [ ] Add and read metre changes at bar boundaries. Test 7/4 → 3/4 → 7/4 without shifting the source performances.
 - [ ] Audition two arrangements against the same lead-in. Check independent MIDI pools, media offsets, level matching and protected items.
 - [ ] Make a repeatable guide-track workflow: audition a scratch instrument, export a count-in and backing without it, preserve the real performance.
@@ -23,6 +22,8 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 - [ ] Test linked versus embedded MIDI sources and document how external edits affect each.
 
 ## Implemented
+
+- [x] Create named MIDI items together with `batch_midi`. Verified in a disposable two-track project: bad second target rejected, mid-batch failure rolled back, successful batch removed by one native undo.
 
 - [x] Document client registration checks and add read-only `health` for supported operations, session expiry and active project checks.
 

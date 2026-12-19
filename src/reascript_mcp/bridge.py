@@ -39,14 +39,65 @@ def prepare(*, writable=False, directory=ROOT):
 
 
 READ = {'health', 'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
-SCHEMA = {'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
+SCHEMA = {'batch_midi': 'batch', 'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
           'transport':'', 'play':'', 'halt':'', 'cursor':'s', 'marker':'i', 'loop':'ii',
           'repeat':'b', 'fx_list':'', 'params':'gi', 'set_param':'gif', 'set_preset':'gt',
           'takes':'', 'notes':'gi', 'insert_note':'giicpv', 'edit_note':'giiicpviipv'}
 TRACK = {'arm', 'disarm', 'record', 'finish', 'recorded', 'mute','volume_db','fx_list','params','set_param','set_preset','takes','notes','insert_note','edit_note'}
 
 
+def _encode_batch(items):
+    """Flatten validated items into the existing tab-framed mailbox protocol."""
+    if not isinstance(items, list) or not 1 <= len(items) <= 32:
+        raise ValueError('Expected 1..32 MIDI items')
+    fields = [str(len(items))]
+    ranges = {}
+    total = 0
+
+    def position(n):
+        return type(n) in (int, float) and 0 <= n <= 1_000_000
+
+    for item in items:
+        if not isinstance(item, dict) or set(item) != {'track_guid', 'name', 'start_qn', 'length_qn', 'notes'}:
+            raise ValueError('Expected track_guid, name, start_qn, length_qn, notes')
+        guid, name = item['track_guid'], item['name']
+        if not isinstance(guid, str) or not GUID.fullmatch(guid):
+            raise ValueError('Invalid batch track GUID')
+        guid = guid.upper()
+        if not isinstance(name, str) or not name.isprintable() or not name.strip() or len(name.encode()) > 128:
+            raise ValueError('Invalid MIDI item name')
+        start, length, notes = item['start_qn'], item['length_qn'], item['notes']
+        if not position(start) or not position(length) or length <= 0:
+            raise ValueError('Invalid item range')
+        spans = ranges.setdefault(guid, [])
+        if any(start < end and left < start + length for left, end in spans):
+            raise ValueError('Overlapping batch items')
+        spans.append((start, start + length))
+        if not isinstance(notes, list) or not notes or total + len(notes) > 2048:
+            raise ValueError('Expected notes for each item, at most 2048 per batch')
+        total += len(notes)
+        fields.extend([guid, name, str(start), str(length), str(len(notes))])
+        for note in notes:
+            if not isinstance(note, list) or len(note) != 5:
+                raise ValueError('Expected [start, end, channel, pitch, velocity]')
+            a, b, channel, pitch, velocity = note
+            if not (position(a) and position(b) and a < b <= length and
+                    type(channel) is int and 0 <= channel <= 15 and
+                    type(pitch) is int and 0 <= pitch <= 127 and
+                    type(velocity) is int and 1 <= velocity <= 127):
+                raise ValueError('Invalid MIDI note')
+            fields.extend(map(str, note))
+        ends = {}
+        for a, b, channel, pitch, _ in sorted(notes):
+            if a < ends.get((channel, pitch), 0):
+                raise ValueError('Overlapping notes on the same pitch and channel')
+            ends[channel, pitch] = b
+    return '\t'.join(fields)
+
+
 def _encode(op, value):
+    if op == 'batch_midi':
+        return _encode_batch(value)
     spec = SCHEMA[op]
     args = [] if value is None else value if isinstance(value, list) else [value]
     if len(args) != len(spec):
@@ -85,6 +136,8 @@ def command(project_path, operation='inspect', track_guid='', value=None, execut
         raise ValueError('Expected absolute path of existing RPP')
     if operation not in SCHEMA and operation not in ('inspect', 'stop', 'mute', 'volume_db'):
         raise ValueError('Unknown operation')
+    if operation == 'batch_midi' and track_guid:
+        raise ValueError('Specify GUIDs inside batch items only')
     guid = encoded = '-'
     if operation in TRACK or (operation == 'bounce' and track_guid):
         if not isinstance(track_guid, str) or not GUID.fullmatch(track_guid):

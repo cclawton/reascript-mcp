@@ -21,6 +21,30 @@ Call `studio_bridge` with `{"operation":"health","project_path":"/absolute/path/
 | Unknown operation or operation absent | Check the installed Python and running Lua versions. Restart both from the same installation. |
 | `timeout` | No verified reply. A stopped, busy or never-started host can look the same. Check REAPER directly; do not retry writes blindly. |
 
+## Create MIDI items together
+
+Use `studio_bridge` with `operation: "batch_midi"`. First run this preview with a real saved project path and track GUIDs from `inspect`. Omit the outer `track_guid`.
+
+```json
+{
+  "project_path": "/absolute/path/example.RPP",
+  "operation": "batch_midi",
+  "execute": false,
+  "value": [
+    {"track_guid":"{123E4567-E89B-12D3-A456-426614174000}", "name":"Guide", "start_qn":0, "length_qn":7,
+     "notes":[[0,1,0,60,85],[0,1,0,64,88]]},
+    {"track_guid":"{123E4567-E89B-12D3-A456-426614174001}", "name":"Answer", "start_qn":7, "length_qn":3,
+     "notes":[[0,1.5,0,48,90]]}
+  ]
+}
+```
+
+`start_qn` is absolute from project zero. Notes use **item-relative quarter notes**, not seconds or PPQ: `[start, end, channel (0–15), pitch (0–127), velocity (1–127)]`. This follows the existing tempo map; it does not set metre. Send 1–32 nonempty items, at most 2,048 notes total. Use printable take names up to 128 UTF-8 bytes. Separate notes of the same pitch on the same channel must not overlap.
+
+Preview validates the payload offline, not the session or timeline. For a live test, stop transport in a disposable project, confirm `health`, enable writes and explicitly set `execute` to true. The bridge resolves every track and rejects overlaps with any existing item or another requested item on that track before creating anything. It creates new unlooped takes, rounds to host ticks and checks the contents. `items` returns the track GUID, take GUID, name and note count in request order. Inspect with `takes` and `notes`. One REAPER undo labelled `MCP: create MIDI batch` removes the group.
+
+A caught creation or readback failure triggers deletion of just the new items, in reverse order. `batch rolled back` confirms successful deletion and restored track item counts, not restoration of selection, dirty state or undo history. On `rollback incomplete` or timeout inspect the project before doing anything else. Replaying into occupied space is rejected; there is no persistent request deduplication or crash recovery.
+
 ## Studio operations
 
 All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `execute:true` and writable session required for changes including transport. `stop` ends the bridge; `halt` stops playback. Do not treat a timeout as a failed edit. Recording blocks edits.

@@ -647,6 +647,137 @@ local function recording(proj, tr, op, a)
   return fail("unknown op")
 end
 
+-- Items use absolute project quarter notes and relative note offsets.
+local function plan_batch(proj, args)
+  local pos, total = 0, 0
+  local function next_field()
+    pos = pos + 1
+    assert(args[pos], "missing batch field")
+    return args[pos]
+  end
+  local function number(lo, hi, integer)
+    local n = tonumber(next_field())
+    assert(n and n >= lo and n <= hi and (not integer or math.tointeger(n)), "bad batch number")
+    return n
+  end
+  local specs, counts = {}, {}
+  local count = number(1, 32, true)
+  for i = 1, count do
+    local guid, name = next_field(), next_field()
+    local track = find_track(proj, guid)
+    assert(#name <= 128 and name:find("%S") and not name:find("%c"), "bad take name")
+    local start, length = number(0, 1e6), number(0, 1e6)
+    local left = reaper.TimeMap2_QNToTime(proj, start)
+    local right = reaper.TimeMap2_QNToTime(proj, start + length)
+    assert(right > left, "empty MIDI item")
+    local function check(a, b)
+      assert(left >= b - 1e-9 or right <= a + 1e-9, "item overlap on target track")
+    end
+    counts[track] = counts[track] or reaper.CountTrackMediaItems(track)
+    for j = 0, counts[track] - 1 do
+      local item = reaper.GetTrackMediaItem(track, j)
+      local a = reaper.GetMediaItemInfo_Value(item, "D_POSITION")
+      check(a, a + reaper.GetMediaItemInfo_Value(item, "D_LENGTH"))
+    end
+    for _, prev in ipairs(specs) do
+      if prev.track == track then check(prev.left, prev.right) end
+    end
+    local notes = {}
+    local size = number(1, 2048 - total, true)
+    total = total + size
+    for j = 1, size do
+      local a, b = number(0, length), number(0, length)
+      assert(a < b, "bad note range")
+      notes[j] = {a, b, number(0, 15, true), number(0, 127, true), number(1, 127, true)}
+    end
+    table.sort(notes, function(a,b) return a[1] < b[1] end)
+    local ends = {}
+    for _, n in ipairs(notes) do
+      local key = n[3]*128 + n[4]
+      assert(not ends[key] or ends[key] <= n[1], "same pitch overlap")
+      ends[key] = n[2]
+    end
+    specs[i] = {track=track, guid=guid, name=name, start=start, length=length,
+                left=left, right=right, notes=notes}
+  end
+  assert(pos == #args, "unexpected batch data")
+  return specs, counts
+end
+
+local function populate(take, itemSpec)
+  local notes, len = itemSpec.notes, itemSpec.length
+  assert(take and type(notes) == "table" and type(len) == "number" and len > 0, "bad itemSpec")
+  local function ppq(qn)
+    return math.floor(reaper.MIDI_GetPPQPosFromProjQN(take, itemSpec.start + qn) + 0.5)
+  end
+  local lo, hi = ppq(0), ppq(len)
+  local list, byKey = {}, {}
+  for i, n in ipairs(notes) do
+    local s, e = ppq(n[1]), ppq(n[2])
+    assert(s >= lo and e <= hi and e > s, "note collapsed or outside item at host resolution")
+    list[i] = {s=s, e=e, ch=n[3], p=n[4], v=n[5]}
+  end
+  local function key(s, e, ch, p, v) return string.format("%d:%d:%d:%d:%d", s, e, ch, p, v) end
+  for _, n in ipairs(list) do
+    assert(reaper.MIDI_InsertNote(take, false, false, n.s, n.e, n.ch, n.p, n.v, true), "insert failed")
+    local k = key(n.s, n.e, n.ch, n.p, n.v)
+    byKey[k] = (byKey[k] or 0) + 1
+  end
+  reaper.MIDI_Sort(take)
+  local _, count = reaper.MIDI_CountEvts(take)
+  assert(count == #list, ("note count %d, expected %d"):format(count, #list))
+  for i = 0, count - 1 do
+    local ok, _, muted, s, e, ch, p, v = reaper.MIDI_GetNote(take, i)
+    assert(ok and not muted, "note " .. i .. " unreadable or muted")
+    local k = key(s, e, ch, p, v)
+    assert((byKey[k] or 0) > 0, "unexpected note " .. k)
+    byKey[k] = byKey[k] - 1
+  end
+end
+
+local function batch_midi(proj, _, op, args)
+  assert(not rec and reaper.GetPlayStateEx(proj)==0 and not external_recording(), "transport must be stopped")
+  local specs, counts = plan_batch(proj, args)
+  local created, receipts = {}, {}
+  local function apply()
+    for i, s in ipairs(specs) do
+      local item = assert(reaper.CreateNewMIDIItemInProj(s.track, s.start, s.start+s.length, true), "create failed")
+      created[i] = item
+      local take = assert(reaper.GetActiveTake(item), "missing take")
+      assert(reaper.TakeIsMIDI(take), "not MIDI")
+      assert(reaper.SetMediaItemInfo_Value(item, "B_LOOPSRC", 0), "cannot disable looping")
+      assert(reaper.GetSetMediaItemTakeInfo_String(take, "P_NAME", s.name, true))
+      populate(take, s)
+      local ok, name = reaper.GetSetMediaItemTakeInfo_String(take, "P_NAME", "", false)
+      local valid, id = reaper.GetSetMediaItemTakeInfo_String(take, "GUID", "", false)
+      assert(ok and name==s.name and valid and id~="", "take readback failed")
+      assert(reaper.GetMediaItemInfo_Value(item, "B_LOOPSRC")==0 and
+             math.abs(reaper.GetMediaItemInfo_Value(item, "D_POSITION")-s.left)<1e-6 and
+             math.abs(reaper.GetMediaItemInfo_Value(item, "D_LENGTH")-(s.right-s.left))<1e-6,
+             "item bounds or loop readback failed")
+      receipts[i] = string.format('{"track_guid":%s,"take_guid":%s,"name":%s,"note_count":%d}',
+                                  jstr(s.guid), jstr(id), jstr(name), #s.notes)
+    end
+  end
+  undo(proj, "MCP: create MIDI batch", function()
+    local ok, err = pcall(apply)
+    if not ok then
+      -- Only remove items created here. Never undo another user's last action.
+      local restored = true
+      for i = #created, 1, -1 do
+        local called, deleted = pcall(reaper.DeleteTrackMediaItem, specs[i].track, created[i])
+        if not called or not deleted then restored = false end
+      end
+      for track, count in pairs(counts) do
+        if reaper.CountTrackMediaItems(track) ~= count then restored = false end
+      end
+      error((restored and "batch rolled back: " or "rollback incomplete; inspect before retry: ") .. tostring(err), 0)
+    end
+  end)
+  reaper.UpdateArrange()
+  return ',"items":[' .. table.concat(receipts, ',') .. ']'
+end
+
 local OPS = { inspect = true, mute = true, volume_db = true, stop = true }
 local handlers = {}
 local function health(proj)
@@ -660,7 +791,7 @@ local function health(proj)
     table.concat(names, ","), tostring(writable), tostring(reaper.GetPlayStateEx(proj) & 4 ~= 0))
 end
 
-handlers={health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
+handlers={batch_midi=batch_midi,health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
   transport=transport,play=transport,halt=transport,loop=transport,
   cursor=transport,marker=transport,["repeat"]=transport,fx_list=fx,params=fx,
   set_param=fx,set_preset=fx,takes=midi,notes=midi,insert_note=midi,edit_note=midi}
@@ -675,7 +806,7 @@ local function perform(proj,op,guid,value)
   local args={}
   for arg in (value.."\t"):gmatch("([^\t]*)\t") do args[#args+1]=arg end
   local track
-  if fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
+  if fn~=batch_midi and fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
   return fn(proj,track,op,args)
 end
 
