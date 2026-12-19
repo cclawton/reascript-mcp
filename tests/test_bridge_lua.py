@@ -72,7 +72,7 @@ def batch_host(host):
       r.SetMediaItemInfo_Value=function(it,k,v) it[k]=v;return true end
       r.CreateNewMIDIItemInProj=function(t,s,e,qn)
         assert(t==track and qn)
-        local it={D_POSITION=s/2,D_LENGTH=(e-s)/2,notes={},GUID='id'..#items}
+        local it={D_POSITION=s/2,D_LENGTH=(e-s)/2,notes={},events={},GUID='id'..#items}
         table.insert(items,it);return it
       end
       r.DeleteTrackMediaItem=function(t,it)
@@ -89,8 +89,24 @@ def batch_host(host):
         if fail_insert and #items==2 then return false end
         table.insert(t.notes,{sel,mute,s,e,c,p,v});return true
       end
-      r.MIDI_Sort=function(t) table.sort(t.notes,function(a,b) return a[6]>b[6] end) end
-      r.MIDI_CountEvts=function(t) return 1,#t.notes end
+      r.MIDI_InsertCC=function(t,sel,mute,ppq,msg,ch,a,b)
+        if fail_cc then return false end
+        table.insert(t.events,{sel,mute,ppq,msg,ch,a,b});return true
+      end
+      r.MIDI_Sort=function(t)
+        table.sort(t.notes,function(a,b) return a[6]>b[6] end)
+        table.sort(t.events,function(a,b) return a[3]<b[3] end)
+        if drop_cc then table.remove(t.events) end
+        t.sorted=true
+      end
+      r.MIDI_CountEvts=function(t) return 1,#t.notes,#t.events end
+      r.MIDI_GetCC=function(t,i)
+        assert(t.sorted)
+        if corrupt_cc then t.events[i+1][7]=42 end
+        if mute_cc then t.events[i+1][2]=true end
+        if unreadable_cc then return false end
+        return true,table.unpack(t.events[i+1])
+      end
       r.MIDI_GetNote=function(t,i)
         if corrupt and #items==2 then t.notes[i+1][7]=1 end
         return true,table.unpack(t.notes[i+1])
@@ -98,6 +114,80 @@ def batch_host(host):
       r.UpdateArrange=function() end
     """)
     return vm.globals(), lambda: send('batch_midi', '', items), enable, items
+
+
+def test_expressive_batch(batch_host):
+    state, apply, enable, items = batch_host
+    enable()
+    items[1].update(keyswitches=[[0, .25, 15, 12, 1]], events=[
+        [2, 'bend', 15, 8191], [0, 'program', 3, 127], [.25, 'cc', 1, 11, 0],
+        [.5, 'bend', 0, -8192], [1, 'bend', 0, 0], [1.5, 'bend', 0, -1]])
+    result = apply()
+    assert result['status'] == 'ok', result
+    receipt = result['items'][1]
+    assert (receipt['note_count'], receipt['keyswitch_count'], receipt['event_count']) == (3, 1, 6)
+    take = state['items'][2]
+    assert list(take.notes[3].values()) == [False, False, 0, 120, 15, 12, 1]
+    assert [list(e.values()) for e in take.events.values()] == [
+        [False, False, 0, 0xC0, 3, 127, 0], [False, False, 120, 0xB0, 1, 11, 0],
+        [False, False, 240, 0xE0, 0, 0, 0], [False, False, 480, 0xE0, 0, 0, 64],
+        [False, False, 720, 0xE0, 0, 127, 63], [False, False, 960, 0xE0, 15, 127, 127]]
+    assert state.blocks == 1 and state.depth == 0
+
+
+@pytest.mark.parametrize('failure', ['drop_cc', 'corrupt_cc', 'mute_cc', 'unreadable_cc', 'fail_cc', 'edge'])
+def test_expressive_rollback(batch_host, failure):
+    state, apply, enable, items = batch_host
+    enable()
+    state[failure] = True
+    items[1]['events'] = [[2.9999 if failure == 'edge' else 1, 'cc', 15, 127, 3]]
+    assert 'rolled back' in apply()['error']
+    assert state.blocks == 1 and state.depth == 0 and len(state['items']) == 0
+
+
+def test_expressive_legacy_wire(batch_host):
+    item = batch_host[-1][0]
+    expected = f'1\t{item["track_guid"]}\tA "guide"\t0\t3\t2\t0\t0.5\t0\t60\t96\t0\t1\t0\t64\t88'
+    assert bridge._encode_batch([item]) == expected
+    assert bridge._encode_batch([dict(item, events=[], keyswitches=[])]) == expected
+
+
+@pytest.mark.parametrize('event', [
+    [-1, 'program', 0, 2], [3, 'program', 0, 2], [float('nan'), 'program', 0, 2],
+    [0, 'program', 16, 0], [0, 'program', 0, 128], [0, 'program', 0, 0, 0],
+    [0, 'cc', True, 11, 5], [0, 'cc', 0, -1, 2], [0, 'cc', 0, 1, 128], [0, 'cc', 0, 1],
+    [0, 'bend', 0, -8193], [0, 'bend', 0, 8192], [0, 'bend', 0, 1.0], [0, 'other', 1, 0], None,
+])
+def test_expressive_invalid_event(batch_host, event):
+    items = batch_host[-1]
+    items[1]['events'] = [event]
+    with pytest.raises(ValueError):
+        bridge._encode_batch(items)
+
+
+def test_expressive_limits_and_overlap(batch_host):
+    items = batch_host[-1]
+    for extra in (dict(keyswitches=[[.25, 1, 0, 60, 1]]), dict(keyswitches=None), dict(events={}),
+                  dict(keyswitches=[[i/1000, (i+1)/1000, 1, 12, 1] for i in range(2045)])):
+        with pytest.raises(ValueError):
+            bridge._encode_batch([items[0], dict(items[1], **extra)])
+    items[0]['events'] = [[0, 'program', 0, 1]] * 2048
+    bridge._encode_batch(items)
+    items[1]['events'] = [[0, 'program', 0, 2]]
+    with pytest.raises(ValueError):
+        bridge._encode_batch(items)
+
+
+@pytest.mark.parametrize('bad', ['3\tcc\t0\t1\t2', '0\tcc\t0\t1\t128', '0\tbend\t0\t8192',
+                                 '0\tprogram\t16\t1', '0\tother\t0\t1'])
+def test_expressive_lua_preflight(batch_host, monkeypatch, bad):
+    state, apply, enable, items = batch_host
+    enable()
+    items[1]['events'] = [[0, 'program', 0, 1]]
+    wire = bridge._encode_batch(items).removesuffix('0\tprogram\t0\t1') + bad
+    monkeypatch.setattr(bridge, '_encode_batch', lambda _: wire)
+    assert 'error' in apply()
+    assert state.blocks == 0 and len(state['items']) == 0
 
 
 def test_batch_preflight(batch_host):

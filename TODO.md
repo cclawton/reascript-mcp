@@ -25,11 +25,17 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 
 - [x] Read bars and append metre changes. Checked 7/4 → 3/4 → 7/4 and two undos with a prior MIDI item in a muted sandbox.
 
+- [x] Verify pitch bend, CC, program and keyswitch batches against the simulated Lua host.
+
 - [x] Create named MIDI items together with `batch_midi`. Verified in a disposable two-track project: bad second target rejected, mid-batch failure rolled back, successful batch removed by one native undo.
+
+- [x] Recover a late reply without resending a command.
 
 - [x] Document client registration checks and add read-only `health` for supported operations, session expiry and active project checks.
 
 - [x] Expose bypass, offline and formatted FX values. Tested in a disposable project with ReaEQ, Analog Lab V and Helix Native. ReaEQ gain readback and restoration passed; visually comparing the native windows is still pending.
+
+- [x] Validate saved project structure and copy relative media with `clone_preview`.
 
 - [x] Hum-to-MIDI: compensate for tuning and smooth vibrato within voiced runs. Six synthetic cases pass. Before merging, check 5–10 real solo hums, including a fast joined phrase.
 

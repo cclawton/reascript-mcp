@@ -1,0 +1,151 @@
+"""Offline, byte-preserving preview clones of saved REAPER projects."""
+import hashlib
+import io
+import os
+import re
+import shutil
+import stat
+from contextlib import contextmanager
+from pathlib import Path
+
+
+_PARENTS = {
+    'TRACK': {'REAPER_PROJECT'},
+    'ITEM': {'TRACK'},
+    'TAKE': {'ITEM'},
+    'SOURCE': {'ITEM', 'TAKE', 'SOURCE'},
+}
+
+
+def _reference(value: str) -> Path:
+    if not value:
+        raise ValueError('Missing FILE path')
+    if value[0] in "\"'`":
+        name, end, rest = value[1:].partition(value[0])
+        if not end or (rest and not rest[0].isspace()):
+            raise ValueError('Malformed quoted FILE path')
+    else:
+        name = value.split(maxsplit=1)[0]
+    path = Path(name.replace('\\', '/'))
+    if (not path.name or path.is_absolute() or '..' in path.parts or ':' in name
+            or name.startswith('~') or name.endswith(('/', '\\'))):
+        raise ValueError('Expected a relative FILE path without traversal')
+    return path
+
+
+def _media(raw: bytes) -> list[Path]:
+    stack = []
+    files = {}
+    closed = False
+    for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        error = f'Invalid RPP chunk at line {number}'
+        if closed or '\0' in line:
+            raise ValueError(error)
+        fields = line.split(maxsplit=1)
+        key = fields[0]
+        if key.startswith('<'):
+            tag = key[1:]
+            if line.endswith('>') or not re.fullmatch(r'[A-Za-z0-9_:.+-]+', tag):
+                raise ValueError(error)
+            if (not stack) != (tag == 'REAPER_PROJECT'):
+                raise ValueError(error)
+            if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
+                raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
+            stack.append(tag)
+        elif not stack:
+            raise ValueError(error)
+        elif key.startswith('>'):
+            if line != '>':
+                raise ValueError(error)
+            stack.pop()
+            closed = not stack
+        elif key == 'FILE':
+            if stack[-1] != 'SOURCE' or len(fields) != 2:
+                raise ValueError(error)
+            files[_reference(fields[1])] = None
+    if not closed:
+        raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
+    return list(files)
+
+
+@contextmanager
+def _directory(path: Path, base=None, *, create=False):
+    """Pin each ancestor without following links, including during copying."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(path.anchor or '.', flags, dir_fd=base)
+    try:
+        for part in path.parts[1:] if path.anchor else path.parts:
+            if create:
+                try:
+                    os.mkdir(part, 0o700, dir_fd=fd)
+                except FileExistsError:
+                    pass
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def _reader(base, path):
+    with _directory(path.parent, base) as parent:
+        fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+    if not stat.S_ISREG(os.fstat(fd).st_mode):
+        os.close(fd)
+        raise ValueError(f'Not a regular file: {path}')
+    return os.fdopen(fd, 'rb')
+
+
+def _write_verified(root, path, source, digest):
+    with _directory(path.parent, root, create=True) as parent:
+        flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
+        with os.fdopen(os.open(path.name, flags, 0o600, dir_fd=parent), 'wb') as dest:
+            shutil.copyfileobj(source, dest)
+    with _reader(root, path) as copied:
+        if hashlib.file_digest(copied, 'sha256').digest() != digest:
+            raise OSError(f'Copy verification failed: {path}')
+
+
+def clone_preview(project_path: str, output_dir: str, execute: bool = False) -> dict:
+    """Plan a saved .rpp clone. Execute only into a new directory under an existing parent.
+
+    Copies relative SOURCE FILE media, not plugin dependencies or unsaved edits.
+    A failed copy may leave a partial directory; never reuses an existing one.
+    """
+    project, out = Path(project_path), Path(output_dir)
+    if project.suffix.lower() != '.rpp' or not out.name:
+        raise ValueError('Expected a saved .rpp and a new output directory')
+    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
+        raise ValueError('No path traversal; execute must be boolean')
+    name = Path(project.name)
+    with _directory(project.parent) as src, _directory(out.parent) as parent:
+        try:
+            os.stat(out.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(str(out))
+        with _reader(src, name) as saved:
+            raw = saved.read()
+        media = _media(raw)
+        preview = Path('Preview.RPP')
+        for path in media:
+            if path == name or path.parts[0].casefold() == preview.name.casefold():
+                raise ValueError('FILE conflicts with project name')
+            with _reader(src, path):
+                pass
+        if execute:
+            os.mkdir(out.name, 0o700, dir_fd=parent)
+            with _directory(Path(out.name), parent) as root:
+                for path in media:
+                    with _reader(src, path) as stream:
+                        digest = hashlib.file_digest(stream, 'sha256').digest()
+                        stream.seek(0)
+                        _write_verified(root, path, stream, digest)
+                _write_verified(root, preview, io.BytesIO(raw), hashlib.sha256(raw).digest())
+    return dict(project_path=str(project), preview_path=str(out / preview),
+                media=list(map(str, media)), executed=execute, verified=execute)

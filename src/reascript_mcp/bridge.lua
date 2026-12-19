@@ -649,7 +649,7 @@ end
 
 -- Items use absolute project quarter notes and relative note offsets.
 local function plan_batch(proj, args)
-  local pos, total = 0, 0
+  local pos, total, eventTotal = 0, 0, 0
   local function next_field()
     pos = pos + 1
     assert(args[pos], "missing batch field")
@@ -682,8 +682,15 @@ local function plan_batch(proj, args)
     for _, prev in ipairs(specs) do
       if prev.track == track then check(prev.left, prev.right) end
     end
-    local notes = {}
-    local size = number(1, 2048 - total, true)
+    local notes, events = {}, {}
+    local switches, eventCount = 0, 0
+    if args[pos+1] == "expr" then
+      next_field()
+      switches = number(0, 2048 - total, true)
+      eventCount = number(0, 2048 - eventTotal, true)
+      eventTotal = eventTotal + eventCount
+    end
+    local size = number(1, 2048 - total - switches, true) + switches
     total = total + size
     for j = 1, size do
       local a, b = number(0, length), number(0, length)
@@ -697,8 +704,22 @@ local function plan_batch(proj, args)
       assert(not ends[key] or ends[key] <= n[1], "same pitch overlap")
       ends[key] = n[2]
     end
+    for j = 1, eventCount do
+      local qn, kind, ch = number(0, length), next_field(), number(0, 15, true)
+      assert(qn < length, "event outside item")
+      if kind == "bend" then
+        local bend = number(-8192, 8191, true) + 8192
+        events[j] = {qn, 0xE0, ch, bend % 128, bend // 128}
+      elseif kind == "cc" then
+        events[j] = {qn, 0xB0, ch, number(0, 127, true), number(0, 127, true)}
+      elseif kind == "program" then
+        events[j] = {qn, 0xC0, ch, number(0, 127, true), 0}
+      else
+        error("bad MIDI event type")
+      end
+    end
     specs[i] = {track=track, guid=guid, name=name, start=start, length=length,
-                left=left, right=right, notes=notes}
+                left=left, right=right, notes=notes, switches=switches, events=events}
   end
   assert(pos == #args, "unexpected batch data")
   return specs, counts
@@ -723,8 +744,25 @@ local function populate(take, itemSpec)
     local k = key(n.s, n.e, n.ch, n.p, n.v)
     byKey[k] = (byKey[k] or 0) + 1
   end
+  local eventKeys = {}
+  for _, ev in ipairs(itemSpec.events) do
+    local tick = ppq(ev[1])
+    assert(tick >= lo and tick < hi, "event outside item at host resolution")
+    assert(reaper.MIDI_InsertCC(take, false, false, tick, ev[2], ev[3], ev[4], ev[5]), "event insert failed")
+    local k = key(tick, ev[2], ev[3], ev[4], ev[5])
+    eventKeys[k] = (eventKeys[k] or 0) + 1
+  end
   reaper.MIDI_Sort(take)
-  local _, count = reaper.MIDI_CountEvts(take)
+  local _, count, eventCount = reaper.MIDI_CountEvts(take)
+  assert(eventCount == #itemSpec.events, "event count mismatch")
+  for i = 0, eventCount - 1 do
+    local ok, _, muted, tick, msg, ch, a, b = reaper.MIDI_GetCC(take, i)
+    assert(ok and not muted, "event " .. i .. " unreadable or muted")
+    -- Program change has only one data byte.
+    local k = key(tick, msg, ch, a, msg == 0xC0 and 0 or b)
+    assert((eventKeys[k] or 0) > 0, "unexpected event " .. k)
+    eventKeys[k] = eventKeys[k] - 1
+  end
   assert(count == #list, ("note count %d, expected %d"):format(count, #list))
   for i = 0, count - 1 do
     local ok, _, muted, s, e, ch, p, v = reaper.MIDI_GetNote(take, i)
@@ -755,8 +793,12 @@ local function batch_midi(proj, _, op, args)
              math.abs(reaper.GetMediaItemInfo_Value(item, "D_POSITION")-s.left)<1e-6 and
              math.abs(reaper.GetMediaItemInfo_Value(item, "D_LENGTH")-(s.right-s.left))<1e-6,
              "item bounds or loop readback failed")
-      receipts[i] = string.format('{"track_guid":%s,"take_guid":%s,"name":%s,"note_count":%d}',
-                                  jstr(s.guid), jstr(id), jstr(name), #s.notes)
+      local extra = ""
+      if s.switches > 0 or #s.events > 0 then
+        extra = string.format(',"keyswitch_count":%d,"event_count":%d', s.switches, #s.events)
+      end
+      receipts[i] = string.format('{"track_guid":%s,"take_guid":%s,"name":%s,"note_count":%d%s}',
+                                  jstr(s.guid), jstr(id), jstr(name), #s.notes, extra)
     end
   end
   undo(proj, "MCP: create MIDI batch", function()

@@ -52,13 +52,14 @@ def _encode_batch(items):
         raise ValueError('Expected 1..32 MIDI items')
     fields = [str(len(items))]
     ranges = {}
-    total = 0
+    total = event_total = 0
 
     def position(n):
         return type(n) in (int, float) and 0 <= n <= 1_000_000
 
     for item in items:
-        if not isinstance(item, dict) or set(item) != {'track_guid', 'name', 'start_qn', 'length_qn', 'notes'}:
+        if not isinstance(item, dict) or set(item) - {'events', 'keyswitches'} != {
+                'track_guid', 'name', 'start_qn', 'length_qn', 'notes'}:
             raise ValueError('Expected track_guid, name, start_qn, length_qn, notes')
         guid, name = item['track_guid'], item['name']
         if not isinstance(guid, str) or not GUID.fullmatch(guid):
@@ -73,10 +74,21 @@ def _encode_batch(items):
         if any(start < end and left < start + length for left, end in spans):
             raise ValueError('Overlapping batch items')
         spans.append((start, start + length))
-        if not isinstance(notes, list) or not notes or total + len(notes) > 2048:
-            raise ValueError('Expected notes for each item, at most 2048 per batch')
-        total += len(notes)
-        fields.extend([guid, name, str(start), str(length), str(len(notes))])
+        switches, events = item.get('keyswitches', []), item.get('events', [])
+        if not isinstance(notes, list) or not notes or not isinstance(switches, list):
+            raise ValueError('Expected nonempty notes and optional keyswitch list')
+        total += len(notes) + len(switches)
+        if total > 2048:
+            raise ValueError('At most 2048 notes including keyswitches per batch')
+        if not isinstance(events, list) or event_total + len(events) > 2048:
+            raise ValueError('Expected event list, at most 2048 events per batch')
+        event_total += len(events)
+        fields.extend([guid, name, str(start), str(length)])
+        # Old readers reject the marker instead of silently dropping expression.
+        if switches or events:
+            fields.extend(['expr', str(len(switches)), str(len(events))])
+        fields.append(str(len(notes)))
+        notes = notes + switches
         for note in notes:
             if not isinstance(note, list) or len(note) != 5:
                 raise ValueError('Expected [start, end, channel, pitch, velocity]')
@@ -92,6 +104,21 @@ def _encode_batch(items):
             if a < ends.get((channel, pitch), 0):
                 raise ValueError('Overlapping notes on the same pitch and channel')
             ends[channel, pitch] = b
+        for event in events:
+            if not isinstance(event, list) or len(event) not in (4, 5):
+                raise ValueError('Expected [qn, kind, channel, data, ...]')
+            qn, kind, channel, *data = event
+            if not (position(qn) and qn < length and type(channel) is int and 0 <= channel <= 15
+                    and all(type(v) is int for v in data)):
+                raise ValueError('Invalid MIDI event')
+            if kind == 'bend':
+                valid = len(data) == 1 and -8192 <= data[0] <= 8191
+            else:
+                valid = ((kind == 'cc' and len(data) == 2 or kind == 'program' and len(data) == 1)
+                         and all(0 <= v <= 127 for v in data))
+            if not valid:
+                raise ValueError('Invalid MIDI event type or data')
+            fields.extend(map(str, event))
     return '\t'.join(fields)
 
 
@@ -130,6 +157,44 @@ def _encode(op, value):
             (op == 'edit_note' and (args[2]>=args[3] or args[7]>=args[8]))):
         raise ValueError('Invalid note length')
     return '\t'.join(fields) or '-'
+
+
+def _dialog():
+    # Only disclose a recognised warning; never return arbitrary window titles.
+    try:
+        import Quartz
+        windows = Quartz.CGWindowListCopyWindowInfo(
+            Quartz.kCGWindowListOptionOnScreenOnly, Quartz.kCGNullWindowID)
+        for window in windows or ():
+            if (window.get('kCGWindowOwnerName') == 'REAPER' and
+                    window.get('kCGWindowName') == 'Project Load Warning'):
+                return 'Project Load Warning'
+    except Exception:
+        # A failed optional diagnostic must not hide the request ID.
+        return None
+    return None
+
+
+def _consume(reply, uid):
+    result = json.loads(reply.read_bytes())
+    if (not isinstance(result, dict) or result.get('id') != uid or
+            result.get('status') not in ('ok', 'error')):
+        raise ValueError('Invalid bridge receipt')
+    reply.unlink()
+    return result
+
+
+def receipt(request_id, *, directory=ROOT):
+    if not isinstance(request_id, str) or not re.fullmatch('[a-f0-9]{32}', request_id):
+        raise ValueError('Expected a bridge request ID')
+    if directory.exists():
+        with _lock(directory):
+            reply = directory / (request_id + '.reply')
+            if reply.is_symlink():
+                raise ValueError('Invalid bridge receipt')
+            if reply.exists():
+                return _consume(reply, request_id)
+    return dict(status='unknown', id=request_id, error='Inspect before retrying.')
 
 
 def command(project_path, operation='inspect', track_guid='', value=None, execute=False, *, directory=ROOT):
@@ -184,12 +249,18 @@ def command(project_path, operation='inspect', track_guid='', value=None, execut
             tmp.replace(request)
             while time.monotonic() < end:
                 if reply.exists():
-                    result = json.loads(reply.read_bytes())
-                    if result.get('id') != uid or result.get('status') not in ('ok', 'error'):
-                        raise ValueError('Invalid bridge receipt')
-                    return result
+                    return _consume(reply, uid)
                 _pause()
-            return dict(status='timeout', id=uid, error='Outcome unknown. Inspect before retrying.')
+            # Compete atomically with Lua's rename, not an exists-then-delete check.
+            try:
+                request.unlink()
+            except FileNotFoundError:
+                outcome = 'unknown'
+                message = 'Check bridge_receipt and inspect before retrying.'
+            else:
+                outcome = 'cancelled'
+                message = 'Cancelled before the host claimed the request.'
+            return dict(status='timeout', id=uid, outcome=outcome, error=message, dialog=_dialog())
         finally:
-            for p in (request, tmp, reply):
+            for p in (request, tmp):
                 p.unlink(missing_ok=True)
