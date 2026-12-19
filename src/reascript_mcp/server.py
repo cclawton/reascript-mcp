@@ -51,7 +51,8 @@ if mcp is not None:
     @mcp.tool()
     def studio_bridge(project_path: str, operation: str = "inspect", track_guid: str = "",
                       value: Any = None, execute: bool = False) -> str:
-        """Inspect live tracks, mute (bool), volume_db (absolute), or stop bridge only.
+        """health: read supported operations, writable permission and recording state without editing.
+        Inspect live tracks, mute (bool), volume_db (absolute), or stop bridge only.
         transport/play/halt, cursor seconds, marker ID, loop [first,last] inclusive bars, repeat bool.
         fx_list, params [fxGUID,start], set_param [fxGUID,index,0..1], set_preset [fxGUID,name].
         takes, notes [takeGUID,start], insert_note [takeGUID,startPPQ,endPPQ,channel,pitch,velocity],

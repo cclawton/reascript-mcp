@@ -8,7 +8,6 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 - [ ] Add and read metre changes at bar boundaries. Test 7/4 → 3/4 → 7/4 without shifting the source performances.
 - [ ] Audition two arrangements against the same lead-in. Check independent MIDI pools, media offsets, level matching and protected items.
 - [ ] Make a repeatable guide-track workflow: audition a scratch instrument, export a count-in and backing without it, preserve the real performance.
-- [ ] Give clients a clear bridge health check that distinguishes unsupported operations, missing registration, expired sessions and incorrect tabs.
 
 ## Offline project reading
 
@@ -24,6 +23,8 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 - [ ] Test linked versus embedded MIDI sources and document how external edits affect each.
 
 ## Implemented
+
+- [x] Document client registration checks and add read-only `health` for supported operations, session expiry and active project checks.
 
 - [x] Expose bypass, offline and formatted FX values. Tested in a disposable project with ReaEQ, Analog Lab V and Helix Native. ReaEQ gain readback and restoration passed; visually comparing the native windows is still pending.
 

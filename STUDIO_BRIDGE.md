@@ -6,6 +6,21 @@ In a fresh `python -m reascript_mcp.server` MCP process use `studio_bridge` with
 
 Only in a disposable test project: use `prepare(writable=True)` before starting Lua, then `execute:true` to apply. Both required. Recheck active project before every edit. A successful edit returns before and after (linear gain or numeric mute). Use REAPER undo to reverse a changed value. On timeout or error inspect again; do not assume rollback or retry blindly. The bridge does not save the project. Recording writes media. Never arm a writable session on a live song without authorisation.
 
+## Check the connection before editing
+
+Check `tools/list` in your MCP client first. If `studio_bridge` is missing, check the client's server registration and tool filters. No Lua call can diagnose a server the client cannot see.
+
+Call `studio_bridge` with `{"operation":"health","project_path":"/absolute/path/song.RPP"}` using an existing saved project. No track or execution flag is needed. The probe reads no track contents, does not change the project and does not extend the ten-minute idle window.
+
+| Result | Meaning and next step |
+| --- | --- |
+| `ok` | The active tab matched. Check `operations` for the running Lua bridge's capabilities, `writable` for session permission and `recording` for the active tab. Permission alone does not authorize an edit or bypass recording guards. |
+| `offline` | The local session key is missing or malformed. Check setup before starting a fresh read-only session. |
+| `expired` | This session's Lua bridge confirmed idle shutdown. Prepare a new session and run Lua again. |
+| `error`: `wrong active project` | Select the intended saved tab. Do not reopen the project or target a different tab automatically. |
+| Unknown operation or operation absent | Check the installed Python and running Lua versions. Restart both from the same installation. |
+| `timeout` | No verified reply. A stopped, busy or never-started host can look the same. Check REAPER directly; do not retry writes blindly. |
+
 ## Studio operations
 
 All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `execute:true` and writable session required for changes including transport. `stop` ends the bridge; `halt` stops playback. Do not treat a timeout as a failed edit. Recording blocks edits.
