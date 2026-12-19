@@ -16,6 +16,7 @@ from .bridge import command, receipt
 from .audio import analyze, transcribe
 from .tools.generate_reascript import generate_reascript
 from .tools.parse_rpp_project import parse_rpp_project
+from .preview import clone_preview
 from .tools.write_reascript_file import write_reascript_file
 
 _tool_registry: dict[str, dict[str, Any]] = {
@@ -33,6 +34,7 @@ _tool_registry: dict[str, dict[str, Any]] = {
         "description": "Generate Lua ReaScripts for supported project-control actions.",
         "fn": generate_reascript,
     },
+    "clone_preview": {"description": "Validate and optionally clone a saved project", "fn": clone_preview},
     "write_reascript_file": {
         "description": "Generate and write a Lua ReaScript file for loading/running in Reaper.",
         "fn": write_reascript_file,
@@ -98,6 +100,8 @@ if mcp is not None:
         if not isinstance(params, dict):
             raise ValueError("params_json must decode to an object")
         return json.dumps(generate_reascript(action, params), indent=2)
+
+    mcp.tool()(clone_preview)
 
     @mcp.tool()
     def write_reascript_file_tool(
