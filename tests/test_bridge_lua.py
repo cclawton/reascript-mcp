@@ -270,3 +270,48 @@ def test_round_trip(host):
     vm.globals().tick()
     assert vm.globals().track.I_RECARM == 0
     assert send("stop")["status"] == "ok"
+
+def test_metre(host):
+    vm, send, enable, project = host
+    vm.execute("""
+      local r=reaper
+      marks={{0,7,4}}
+      r.EnumProjects=function(i) if i<=0 then return 1,project end end
+      r.CountTempoTimeSigMarkers=function() return #marks end
+      r.GetTempoTimeSigMarker=function(_,i) return true,marks[i+1][1],0,0,120,0,0,false end
+      r.CountMediaItems=function() return 1 end
+      r.GetMediaItem=function() return {D_POSITION=0,D_LENGTH=length or 3} end
+      r.GetMediaItemInfo_Value=function(it,k) return it[k] end
+      r.TimeMap_GetMeasureInfo=function(_,i)
+        local t,n,d=0,7,4
+        for b=0,i do
+          for _,m in ipairs(marks) do if m[1]==t then n,d=m[2],m[3] end end
+          if b<i then t=t+n*2/d end
+        end
+        return t,t*2,t*2+n*4/d,n,d,120
+      end
+      r.SetTempoTimeSigMarker=function(_,idx,t,_,_,bpm,n,d)
+        marks[#marks+1]={t,wrong and 5 or n,d};return true
+      end
+      r.DeleteTempoTimeSigMarker=function(_,i) table.remove(marks,i+1);return true end
+    """)
+    def add(bar, n):
+        return send('add_metre', '', [bar, n, 4])
+    assert send('metre', '', 1)['numerator'] == 7
+    assert add(9, 3)['status'] == 'error'
+    for value in ([0, 3, 4], [1, 0, 4], [2, 3, 5]):
+        with pytest.raises(ValueError):
+            bridge.command(str(project), 'add_metre', '', value)
+    enable()
+    assert add(1, 3)['status'] == 'error'
+    vm.globals().length = 29
+    assert add(9, 3)['status'] == 'error'
+    vm.globals().length = 28
+    vm.globals().wrong = True
+    assert add(9, 3)['status'] == 'error' and len(vm.globals().marks) == 1
+    vm.globals().wrong = False
+    assert add(9, 3)['seconds'] == 28
+    assert add(17, 7)['seconds'] == 40
+    assert [send('metre', '', i)['numerator'] for i in (8, 9, 17)] == [7, 3, 7]
+    assert send('metre', '', 18)['start_qn'] == 87
+    assert vm.globals().depth == 0

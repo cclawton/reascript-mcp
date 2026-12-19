@@ -38,8 +38,8 @@ def prepare(*, writable=False, directory=ROOT):
     return Path(__file__).with_suffix('.lua')
 
 
-READ = {'health', 'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
-SCHEMA = {'batch_midi': 'batch', 'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
+READ = {'metre', 'health', 'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
+SCHEMA = {'metre': 'i', 'add_metre': 'iii', 'batch_midi': 'batch', 'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
           'transport':'', 'play':'', 'halt':'', 'cursor':'s', 'marker':'i', 'loop':'ii',
           'repeat':'b', 'fx_list':'', 'params':'gi', 'set_param':'gif', 'set_preset':'gt',
           'takes':'', 'notes':'gi', 'insert_note':'giicpv', 'edit_note':'giiicpviipv'}
@@ -116,6 +116,10 @@ def _encode(op, value):
             fields.append(str(arg))
         else:
             raise ValueError(f'Invalid argument {len(fields)} for {op}')
+    if op in ('metre', 'add_metre') and not 1 <= args[0] <= 100000:
+        raise ValueError('Expected bar 1..100000')
+    if op == 'add_metre' and not (1 <= args[1] <= 32 and args[2] in (1, 2, 4, 8, 16, 32)):
+        raise ValueError('Invalid metre')
     if op == 'record' and not 1 <= args[0] <= 600:
         raise ValueError('Expected 1..600 seconds')
     if op == 'bounce' and not 0 < args[1]-args[0] <= 600:

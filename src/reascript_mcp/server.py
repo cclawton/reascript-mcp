@@ -57,6 +57,7 @@ if mcp is not None:
         fx_list, params [fxGUID,start], set_param [fxGUID,index,0..1], set_preset [fxGUID,name].
         takes, notes [takeGUID,start], insert_note [takeGUID,startPPQ,endPPQ,channel,pitch,velocity],
         edit_note [takeGUID,index,oldStart,oldEnd,channel,oldPitch,oldVelocity,start,end,pitch,velocity].
+        metre: bar number (1-based). add_metre: [bar,numerator,denominator] after all media and markers.
         batch_midi: omit outer track_guid. value is 1..32 {track_guid,name,start_qn,length_qn,
         notes:[[start,end,channel,pitch,velocity],...]} items. Absolute item start, relative note
         offsets in quarter notes. Stopped only; no item overlaps; one undo. Preview is offline.
