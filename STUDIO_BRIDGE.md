@@ -51,6 +51,16 @@ Preview validates the payload offline, not the session or timeline. For a live t
 
 A caught creation or readback failure triggers deletion of just the new items, in reverse order. `batch rolled back` confirms successful deletion and restored track item counts, not restoration of selection, dirty state or undo history. On `rollback incomplete` or timeout inspect the project before doing anything else. Replaying into occupied space is rejected; there is no persistent request deduplication or crash recovery.
 
+### Expression in `batch_midi`
+
+Keep at least one ordinary note per item. Add optional `keyswitches` using the same note format for instrument-specific articulations. The 2,048-note limit includes switches. Add up to 2,048 separate `events` per batch, with item-relative quarter-note offsets before the item end and channels 0–15:
+
+```json
+{"keyswitches":[[0,0.1,0,24,90]], "events":[[0,"program",0,5],[0.25,"cc",0,11,92],[1,"bend",0,4096],[1.5,"bend",0,0]]}
+```
+
+Bends run from −8192 to 8191. Reset explicitly to zero. Program, controller and value use 0–127. Check the instrument’s mapping and bend range first. Restart Lua after upgrading. Sorted events are checked before success; expressive receipts add `keyswitch_count` and `event_count`.
+
 ## Studio operations
 
 All arguments below use `value`. Supply `track_guid` for FX and MIDI. Explicit `execute:true` and writable session required for changes including transport. `stop` ends the bridge; `halt` stops playback. Do not treat a timeout as a failed edit. Recording blocks edits.

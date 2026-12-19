@@ -75,7 +75,9 @@ if mcp is not None:
         metre: bar number (1-based). add_metre: [bar,numerator,denominator] after all media and markers.
         batch_midi: omit outer track_guid. value is 1..32 {track_guid,name,start_qn,length_qn,
         notes:[[start,end,channel,pitch,velocity],...]} items. Absolute item start, relative note
-        offsets in quarter notes. Stopped only; no item overlaps; one undo. Preview is offline.
+        offsets in quarter notes. Optional keyswitches use note format. Optional events:
+        [offset,"bend",channel,-8192..8191], [offset,"cc",channel,controller,value],
+        [offset,"program",channel,program]. Stopped only; no item overlaps; one undo. Preview is offline.
         inputs lists hardware. arm mono input index, disarm, record max seconds, finish, recorded paths.
         Only record with musician consent. bounce [start,end] seconds in Preview.RPP (optional track GUID).
         Supply exact absolute RPP and track GUID from inspect. Edits and stop default to preview.
