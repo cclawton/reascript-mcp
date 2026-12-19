@@ -52,13 +52,14 @@ def _encode_batch(items):
         raise ValueError('Expected 1..32 MIDI items')
     fields = [str(len(items))]
     ranges = {}
-    total = 0
+    total = event_total = 0
 
     def position(n):
         return type(n) in (int, float) and 0 <= n <= 1_000_000
 
     for item in items:
-        if not isinstance(item, dict) or set(item) != {'track_guid', 'name', 'start_qn', 'length_qn', 'notes'}:
+        if not isinstance(item, dict) or set(item) - {'events', 'keyswitches'} != {
+                'track_guid', 'name', 'start_qn', 'length_qn', 'notes'}:
             raise ValueError('Expected track_guid, name, start_qn, length_qn, notes')
         guid, name = item['track_guid'], item['name']
         if not isinstance(guid, str) or not GUID.fullmatch(guid):
@@ -73,10 +74,21 @@ def _encode_batch(items):
         if any(start < end and left < start + length for left, end in spans):
             raise ValueError('Overlapping batch items')
         spans.append((start, start + length))
-        if not isinstance(notes, list) or not notes or total + len(notes) > 2048:
-            raise ValueError('Expected notes for each item, at most 2048 per batch')
-        total += len(notes)
-        fields.extend([guid, name, str(start), str(length), str(len(notes))])
+        switches, events = item.get('keyswitches', []), item.get('events', [])
+        if not isinstance(notes, list) or not notes or not isinstance(switches, list):
+            raise ValueError('Expected nonempty notes and optional keyswitch list')
+        total += len(notes) + len(switches)
+        if total > 2048:
+            raise ValueError('At most 2048 notes including keyswitches per batch')
+        if not isinstance(events, list) or event_total + len(events) > 2048:
+            raise ValueError('Expected event list, at most 2048 events per batch')
+        event_total += len(events)
+        fields.extend([guid, name, str(start), str(length)])
+        # Old readers reject the marker instead of silently dropping expression.
+        if switches or events:
+            fields.extend(['expr', str(len(switches)), str(len(events))])
+        fields.append(str(len(notes)))
+        notes = notes + switches
         for note in notes:
             if not isinstance(note, list) or len(note) != 5:
                 raise ValueError('Expected [start, end, channel, pitch, velocity]')
@@ -92,6 +104,21 @@ def _encode_batch(items):
             if a < ends.get((channel, pitch), 0):
                 raise ValueError('Overlapping notes on the same pitch and channel')
             ends[channel, pitch] = b
+        for event in events:
+            if not isinstance(event, list) or len(event) not in (4, 5):
+                raise ValueError('Expected [qn, kind, channel, data, ...]')
+            qn, kind, channel, *data = event
+            if not (position(qn) and qn < length and type(channel) is int and 0 <= channel <= 15
+                    and all(type(v) is int for v in data)):
+                raise ValueError('Invalid MIDI event')
+            if kind == 'bend':
+                valid = len(data) == 1 and -8192 <= data[0] <= 8191
+            else:
+                valid = ((kind == 'cc' and len(data) == 2 or kind == 'program' and len(data) == 1)
+                         and all(0 <= v <= 127 for v in data))
+            if not valid:
+                raise ValueError('Invalid MIDI event type or data')
+            fields.extend(map(str, event))
     return '\t'.join(fields)
 
 
