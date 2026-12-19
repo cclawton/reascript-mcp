@@ -12,7 +12,7 @@ except ImportError:  # Allows pure unit tests without the MCP package installed.
 
 from .audition import audition_ab
 from .audition import guide_pair
-from .bridge import command
+from .bridge import command, receipt
 from .audio import analyze, transcribe
 from .tools.generate_reascript import generate_reascript
 from .tools.parse_rpp_project import parse_rpp_project
@@ -23,6 +23,7 @@ _tool_registry: dict[str, dict[str, Any]] = {
     "guide_pair": {"description": "Export rehearsal and clean backing with count-in", "fn": guide_pair},
     "analyze_audio": {"description": "Measure local audio", "fn": analyze},
     "hum_to_midi": {"description": "Transcribe one voice locally", "fn": transcribe},
+    "bridge_receipt": {"description": "Recover a late reply without resending a command", "fn": receipt},
     "studio_bridge": {"description": "Inspect or adjust the active project.", "fn": command},
     "parse_rpp_project": {
         "description": "Parse a .rpp Reaper project file into compact JSON state readback.",
@@ -53,6 +54,11 @@ if mcp is not None:
     def hum_to_midi(path: str, output: str, bpm: float, numerator: int, denominator: int) -> str:
         """Transcribe one local hum (max 90s) to a NEW .mid file, preserving performance timing."""
         return json.dumps(transcribe(path, output, bpm, numerator, denominator))
+
+    @mcp.tool()
+    def bridge_receipt(request_id: str) -> str:
+        """Consume a late reply once by timeout ID. Never resend the command."""
+        return json.dumps(receipt(request_id))
 
     @mcp.tool()
     def studio_bridge(project_path: str, operation: str = "inspect", track_guid: str = "",

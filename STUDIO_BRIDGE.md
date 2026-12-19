@@ -6,6 +6,12 @@ In a fresh `python -m reascript_mcp.server` MCP process use `studio_bridge` with
 
 Only in a disposable test project: use `prepare(writable=True)` before starting Lua, then `execute:true` to apply. Both required. Recheck active project before every edit. A successful edit returns before and after (linear gain or numeric mute). Use REAPER undo to reverse a changed value. On timeout or error inspect again; do not assume rollback or retry blindly. The bridge does not save the project. Recording writes media. Never arm a writable session on a live song without authorisation.
 
+## Recover a missing reply
+
+A `timeout` includes an `id` and an `outcome`. `cancelled` means the client removed the request before Lua claimed it. `unknown` means the edit may already have happened. Call `bridge_receipt` with `{"request_id":"<id from timeout>"}`. This consumes a matching late reply once, even after session rotation. An absent or already consumed receipt returns `unknown`, never proof of failure. Inspect the intended project before deciding what to do. Nothing automatically retries edits.
+
+On macOS, install `.[diagnostics]` to check for a visible REAPER **Project Load Warning** on timeout. `dialog: null` is inconclusive: window names may be hidden, localised or unavailable. Check REAPER yourself; the tool never dismisses a dialog.
+
 ## Check the connection before editing
 
 Check `tools/list` in your MCP client first. If `studio_bridge` is missing, check the client's server registration and tool filters. No Lua call can diagnose a server the client cannot see.
