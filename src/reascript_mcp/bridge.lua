@@ -647,11 +647,24 @@ local function recording(proj, tr, op, a)
   return fail("unknown op")
 end
 
-local handlers={bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
+local OPS = { inspect = true, mute = true, volume_db = true, stop = true }
+local handlers = {}
+local function health(proj)
+  local names = {}
+  for _, registry in ipairs({OPS, handlers}) do
+    for name in pairs(registry) do names[#names+1] = jstr(name) end
+  end
+  table.sort(names)
+  local writable = allow and read_file(WRITABLE) == session
+  return string.format(',"operations":[%s],"writable":%s,"recording":%s',
+    table.concat(names, ","), tostring(writable), tostring(reaper.GetPlayStateEx(proj) & 4 ~= 0))
+end
+
+handlers={health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
   transport=transport,play=transport,halt=transport,loop=transport,
   cursor=transport,marker=transport,["repeat"]=transport,fx_list=fx,params=fx,
   set_param=fx,set_preset=fx,takes=midi,notes=midi,insert_note=midi,edit_note=midi}
-local reads={inputs=true,recorded=true,transport=true,fx_list=true,params=true,takes=true,notes=true}
+local reads={health=true,inputs=true,recorded=true,transport=true,fx_list=true,params=true,takes=true,notes=true}
 local function perform(proj,op,guid,value)
   local fn=handlers[op]
   if op=="bounce" then assert(not rec and not external_recording(),"recording in a project tab") end
@@ -662,14 +675,13 @@ local function perform(proj,op,guid,value)
   local args={}
   for arg in (value.."\t"):gmatch("([^\t]*)\t") do args[#args+1]=arg end
   local track
-  if fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
+  if fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
   return fn(proj,track,op,args)
 end
 
-local OPS = { inspect = true, mute = true, volume_db = true, stop = true }
-
+local last_activity = reaper.time_precise()
 -- Returns true when the bridge should exit.
-local function handle(content)
+local function handle(content, now)
   local lines = split_lines(content)
   if #lines ~= 7 then return false end
   local req_session, id, expiry, op, path, guid, value = table.unpack(lines)
@@ -693,6 +705,7 @@ local function handle(content)
   local proj, active_path = reaper.EnumProjects(-1, "")
   if not proj or active_path ~= path then return fail("wrong active project") end
 
+  if op ~= "health" then last_activity = now end
   local ok, result
   if op == "inspect" then
     ok, result = pcall(inspect, proj)
@@ -708,7 +721,6 @@ end
 -- Main loop ----------------------------------------------------------------
 
 local last_poll = 0
-local last_activity = reaper.time_precise()
 
 if reaper.atexit then reaper.atexit(function() watchdog(true) end) end
 local function tick()
@@ -720,17 +732,27 @@ local function tick()
   end
   last_poll = now
 
-  if read_file(SESSION_FILE) ~= session or now - last_activity > IDLE_TIMEOUT then
+  local current = read_file(SESSION_FILE) == session
+  if not current or now - last_activity > IDLE_TIMEOUT then
     watchdog(true)
-    if rec then reaper.defer(tick) end
+    if rec then
+      reaper.defer(tick)
+    elseif current then
+      -- Bind the diagnostic to this session so it cannot expire a newer one.
+      local f = io.open(DIR .. "/expired.tmp", "wb")
+      if f then
+        f:write(session)
+        f:close()
+        os.rename(DIR .. "/expired.tmp", DIR .. "/expired")
+      end
+    end
     return
   end
 
   if os.rename(REQUEST, PROCESSING) then
     local content = read_file(PROCESSING)
     os.remove(PROCESSING)
-    last_activity = now
-    if content and handle(content) then return end
+    if content and handle(content, now) then return end
   end
 
   reaper.defer(tick)

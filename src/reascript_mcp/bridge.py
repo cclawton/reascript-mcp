@@ -30,7 +30,7 @@ def prepare(*, writable=False, directory=ROOT):
     directory.mkdir(mode=0o700, exist_ok=True)
     with _lock(directory):
         session = secrets.token_hex(16)
-        for name in ('session', 'request', 'writable'):
+        for name in ('session', 'request', 'writable', 'expired'):
             (directory / name).unlink(missing_ok=True)
         if writable:
             (directory / 'writable').write_text(session)
@@ -38,8 +38,8 @@ def prepare(*, writable=False, directory=ROOT):
     return Path(__file__).with_suffix('.lua')
 
 
-READ = {'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
-SCHEMA = {'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
+READ = {'health', 'inputs', 'recorded', 'inspect', 'transport', 'fx_list', 'params', 'takes', 'notes'}
+SCHEMA = {'health':'', 'inputs':'', 'arm':'i', 'disarm':'', 'record':'i', 'finish':'', 'recorded':'', 'bounce':'ss',
           'transport':'', 'play':'', 'halt':'', 'cursor':'s', 'marker':'i', 'loop':'ii',
           'repeat':'b', 'fx_list':'', 'params':'gi', 'set_param':'gif', 'set_preset':'gt',
           'takes':'', 'notes':'gi', 'insert_note':'giicpv', 'edit_note':'giiicpviipv'}
@@ -110,6 +110,12 @@ def command(project_path, operation='inspect', track_guid='', value=None, execut
         session = key.read_text()
         if not re.fullmatch('[a-f0-9]{32}', session):
             return dict(status='offline')
+        if operation == 'health':
+            try:
+                if (directory / 'expired').read_text() == session:
+                    return dict(status='expired')
+            except FileNotFoundError:
+                pass
         uid = secrets.token_hex(16)
         reply = directory / (uid + '.reply')
         request = directory / 'request'

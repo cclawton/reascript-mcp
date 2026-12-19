@@ -54,6 +54,47 @@ def host(tmp_path, monkeypatch):
     return vm, send, enable_writes, project
 
 
+def test_health_is_read_only_and_reports_capabilities(host):
+    vm, send, enable_writes, project = host
+    directory = project.parent / '.reascript-mcp'
+    result = bridge.command(str(project), 'health', directory=directory)
+    assert result['status'] == 'ok' and result['writable'] is False
+    assert set(result['operations']) == set(bridge.SCHEMA) | {'inspect', 'mute', 'volume_db', 'stop'}
+    assert 'tracks' not in result and 'session' not in result
+    enable_writes()
+    assert send('health')['writable'] is True
+    vm.globals().state = 5
+    assert send('health')['recording'] is True
+    assert vm.globals().depth == 0 and vm.globals().track.D_VOL == 1
+    (directory / 'writable').unlink()
+    assert send('health')['writable'] is False
+    vm.globals().project = 'other.RPP'
+    assert send('health')['error'] == 'wrong active project'
+
+
+def test_health_cannot_keep_writable_session_alive(host):
+    vm, send, enable_writes, _ = host
+    enable_writes()
+    vm.globals().now += 400
+    assert send('health')['writable'] is True
+    vm.globals().now += 250
+    vm.globals().tick()
+    assert send('health')['status'] == 'expired'
+
+
+def test_idle_health_and_session_rotation(host, monkeypatch):
+    vm, send, _, project = host
+    directory = project.parent / '.reascript-mcp'
+    vm.globals().now = 601
+    vm.globals().tick()
+    assert send('health')['status'] == 'expired'
+    bridge.prepare(directory=directory)
+    # A newly prepared but not yet started bridge is not proven expired.
+    clock = iter([0, 5])
+    monkeypatch.setattr(bridge.time, 'monotonic', lambda: next(clock))
+    assert send('health')['status'] == 'timeout'
+
+
 def test_fx_state_and_display(host):
     vm, send, enable_writes, _ = host
     guid = send()["tracks"][0]["guid"]
