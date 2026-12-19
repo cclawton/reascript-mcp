@@ -2,10 +2,6 @@
 
 For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup issues start with [the sample](docs/TRY_IT.md). These are development ideas, not available operations.
 
-## From recent sessions
-
-- [ ] Make a repeatable guide-track workflow: audition a scratch instrument, export a count-in and backing without it, preserve the real performance.
-
 ## Offline project reading
 
 - [ ] Handle unquoted names, full tempo maps, markers, regions and routing.
@@ -20,6 +16,8 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 - [ ] Test linked versus embedded MIDI sources and document how external edits affect each.
 
 ## Implemented
+
+- [x] Export count-in, scratch rehearsal and backing-only WAVs with `guide_pair`.
 
 - [x] Audit arrangement sources and export matched A/B WAVs with a shared lead-in.
 
