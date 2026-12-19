@@ -77,3 +77,81 @@ def test_guide_refuses_misalignment(tmp_path):
         with pytest.raises(ValueError):
             guide_pair(a, b, str(out), bpm, n, d)
     assert not out.exists()
+
+
+@pytest.fixture
+def set_args(tmp_path):
+    rate = 16000
+    paths = [str(tmp_path/f'{i}.wav') for i in range(4)]
+    for i, (path, gain) in enumerate(zip(paths, (1.5, .4, .1, .2))):
+        tone = gain * np.sin(np.arange(rate)*2*np.pi*(100 + i*700)/rate)
+        sf.write(path, np.column_stack((tone, -tone)), rate, subtype='FLOAT')
+    return dict(lead=paths[0], variants=paths[1:], output_dir=str(tmp_path/'set'), seconds=.5)
+
+
+def test_audition_set(set_args):
+    import pyloudnorm as pyln
+    from reascript_mcp.audition import audition_set
+    result = audition_set(**set_args, starts=[0, .125, .25], gap=.10002)
+    rate = result['rate']
+    assert result['lead_frames'] == rate == 16000
+    assert result['start_frames'] == [0, 2000, 4000]
+    assert result['cue_seconds'] == [0, 1.6, 3.2]
+    assert result['variant_seconds'] == [1, 2.6, 4.2]
+    reel, sr = sf.read(result['reel'])
+    assert sr == rate and reel.shape == (75200, 2)
+    assert np.max(np.abs(reel)) == pytest.approx(.95)
+    assert result['common_gain'] == pytest.approx(.95/1.5)
+    lead = sf.read(set_args['lead'])[0] * result['common_gain']
+    meter = pyln.Meter(rate)
+    assert len(result['files']) == 3
+    for i, path in enumerate(result['files']):
+        clip = sf.read(path)[0]
+        start = i*25600
+        np.testing.assert_array_equal(clip, reel[start:start+24000])
+        assert not reel[start+24000:start+25600].any()
+        np.testing.assert_allclose(clip[:rate], lead, atol=1e-7)
+        source = sf.read(set_args['variants'][i], start=i*2000, frames=8000)[0]
+        assert result['source_lufs'][i] == pytest.approx(meter.integrated_loudness(source))
+        db = min(result['source_lufs']) - result['source_lufs'][i]
+        assert result['gain_db'][i] == pytest.approx(db)
+        np.testing.assert_allclose(clip[rate:], source*10**(db/20)*result['common_gain'], atol=1e-7)
+    with pytest.raises(FileExistsError):
+        audition_set(**set_args)
+
+
+@pytest.mark.parametrize('changes', [dict(count=1), dict(count=7), dict(starts=[]),
+    dict(starts=[0, 0, -.01]), dict(starts=[0, 0, .51]), dict(seconds=.39),
+    dict(gap=-.01), dict(gap=float('inf')), dict(gap=121)])
+def test_set_invalid_ranges(set_args, changes):
+    from reascript_mcp.audition import audition_set
+    if 'count' in changes:
+        set_args['variants'] = set_args['variants'][:1] * changes['count']
+    else:
+        set_args.update(changes)
+    with pytest.raises(ValueError):
+        audition_set(**set_args)
+    assert not Path(set_args['output_dir']).exists()
+
+
+@pytest.mark.parametrize('rate,channels,value', [(16000, 2, 0), (16000, 2, np.nan),
+                                                (16000, 1, .1), (44100, 2, .1)])
+def test_set_invalid_last_source(set_args, rate, channels, value):
+    from reascript_mcp.audition import audition_set
+    sf.write(set_args['variants'][-1], np.full((rate, channels), float(value)), rate, subtype='FLOAT')
+    with pytest.raises(ValueError):
+        audition_set(**set_args)
+    assert not Path(set_args['output_dir']).exists()
+
+
+@pytest.mark.parametrize('count,gap', [(2, 1), (6, 0)])
+def test_set_boundaries(tmp_path, count, gap):
+    from reascript_mcp.audition import audition_set
+    path = str(tmp_path/'tone.wav')
+    sf.write(path, .2*np.sin(np.arange(80000)*.1), 16000, subtype='FLOAT')
+    result = audition_set(path, [path]*count, str(tmp_path/'out'), 5, **({} if gap else {'gap': 0}))
+    assert len(result['files']) == count
+    assert result['start_frames'] == [0]*count
+    assert result['common_gain'] == 1
+    assert result['cue_seconds'] == [i*(10+gap) for i in range(count)]
+    assert sf.info(result['reel']).frames == (count*10 + (count-1)*gap)*16000
