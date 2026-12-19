@@ -59,6 +59,12 @@ Standalone generated Lua is not protected by the bridge. Review it before use. T
 
 Same-user local mailbox ~/.reascript-mcp (0700), serialized Python requests, short expiry, per-request receipts. Not a sandbox against other apps running as you. Remove the session file to disarm. No network listener. Run `uv run --extra dev --extra audio python -m pytest -q` for the Lua 5.4 fake-host tests as well as Python tests.
 
+## Clone a saved project offline
+
+Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed copy may leave a partial directory.
+
+Use trusted local projects only. This is not a sandbox: plugin dependencies and embedded recording or render paths remain unchanged. Unsaved edits are not copied. Inspect paths before using the copy. Nothing opens in REAPER automatically.
+
 ## Render and measure
 
 Open a separate saved copy named `Preview.RPP` with its media resolved. Stop playback. `bounce` with `value: [0,28]` renders seconds 0–28 to a new 48 kHz stereo float WAV under `~/.reascript-mcp`. Omit track_guid for the mix. A GUID requests solo-in-place through the master, including routing and effects, not a dry stem. Check mutes and solo defeats first. Render settings are restored but the copy can still become dirty. Never save over the source. A timeout does not mean the render failed.
