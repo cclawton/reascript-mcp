@@ -4,6 +4,8 @@
 
 Control a running REAPER session from an MCP client, or inspect a saved project offline. The musician supplies the performance and decides what stays. REAPER handles audio and edits. Python measures renders and turns a solo hum into editable MIDI.
 
+[Arrangement workflows](STUDIO_BRIDGE.md#plan-metre-before-adding-media): plan metre changes before adding takes, compare two renders with the same lead-in, or make a rehearsal mix and a backing track with the guide removed. The WAV tools use the audio extra and write to new directories.
+
 ## Try it without a DAW or an AI account
 
 Start here if you want to help test. On macOS, use Git and Python 3.11 or newer. No plugin, audio interface, model key or personal project needed. The server uses Unix `fcntl`; native Windows is not supported by this setup.

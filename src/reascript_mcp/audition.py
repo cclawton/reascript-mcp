@@ -66,3 +66,48 @@ def audition_ab(lead: str, a: str, b: str, output_dir: str, seconds: float,
             for name, part, db in zip(('A.wav', 'B.wav'), sections, gains)}
     return dict(_export(output_dir, rate, pair), start_frames=starts, lead_frames=len(intro),
                 source_lufs=levels, gain_db=gains)
+
+def count_in(rate, bpm, n, d, bars, channels):
+    """Return float32 array (frames, channels): click track, accented on beat 1.
+
+    bpm is in quarter notes; a pulse lasts 4/d quarters. Each pulse start is
+    rounded from its absolute time, so rounding error never accumulates.
+    """
+    import numpy as np
+
+    pulse = 60.0 / bpm * 4.0 / d              # seconds per pulse
+    pulses = n * bars
+    out = np.zeros((round(pulses * pulse * rate), channels), np.float32)
+    m = min(int(0.03 * rate), round(pulse * rate))   # 30 ms click
+    t = np.arange(m) / rate
+    env = np.exp(-t * 150.0)
+    for i in range(pulses):
+        accent = i % n == 0
+        click = (np.sin(2 * np.pi * (1500 if accent else 1000) * t)
+                 * env * (0.20 if accent else 0.12)).astype(np.float32)
+        s = round(i * pulse * rate)
+        e = min(s + m, len(out))
+        out[s:e] += click[:e - s, None]
+    return out
+
+
+def guide_pair(backing: str, scratch: str, output_dir: str, bpm: float,
+               numerator: int, denominator: int, bars: int = 1, scratch_db: float = 0):
+    """Export aligned rehearsal and backing-only WAVs with a count-in. New directory, quarter-note BPM."""
+    import numpy as np
+    if not (30 <= bpm <= 300 and 1 <= numerator <= 32 and denominator in (1, 2, 4, 8, 16, 32)
+            and 1 <= bars <= 4 and -60 <= scratch_db <= 6):
+        raise ValueError('Invalid tempo, metre, count length or scratch level')
+    if 60 / bpm * 4 / denominator * numerator * bars > 60:
+        raise ValueError('Count-in exceeds 60 seconds')
+    rate, (bed, guide) = _sources(backing, scratch)
+    if bed.shape != guide.shape or Path(backing).samefile(scratch):
+        raise ValueError('Supply separate, sample-aligned stems of equal length')
+    if not bed.any() or not guide.any():
+        raise ValueError('Silent stem')
+    prefix = count_in(rate, bpm, numerator, denominator, bars, bed.shape[1])
+    rehearsal = bed + guide * 10**(scratch_db/20)
+    pair = {'rehearsal.wav': np.concatenate((prefix, rehearsal)),
+            'backing.wav': np.concatenate((prefix, bed))}
+    return dict(_export(output_dir, rate, pair), music_start_frame=len(prefix),
+                music_start_seconds=len(prefix)/rate)
