@@ -779,6 +779,43 @@ local function batch_midi(proj, _, op, args)
 end
 
 local OPS = { inspect = true, mute = true, volume_db = true, stop = true }
+local function metre(proj, _, op, args)
+  local r = reaper
+  local bar = math.tointeger(args[1])
+  assert(bar and bar >= 1 and bar <= 100000, 'invalid bar')
+  local t, q, _, n, d, bpm = r.TimeMap_GetMeasureInfo(proj, bar-1)
+  if op == 'add_metre' then
+    local num, den = math.tointeger(args[2]), math.tointeger(args[3])
+    assert(num and num >= 1 and num <= 32 and den and den >= 1 and den <= 32
+           and den & (den-1) == 0, 'invalid metre')
+    assert(not rec and r.GetPlayStateEx(proj)==0 and not external_recording(), 'transport must be stopped')
+    local count = r.CountTempoTimeSigMarkers(proj)
+    if count > 0 then
+      local ok, last, _, _, _, _, _, ramp = r.GetTempoTimeSigMarker(proj, count-1)
+      assert(ok and last < t-1e-7 and not ramp, 'append after last static marker only')
+    end
+    for i=0,r.CountMediaItems(proj)-1 do
+      local it = r.GetMediaItem(proj,i)
+      assert(r.GetMediaItemInfo_Value(it,'D_POSITION') + r.GetMediaItemInfo_Value(it,'D_LENGTH') <= t+1e-8,
+             'metre boundary must follow all media')
+    end
+    undo(proj, 'MCP: append metre', function()
+      assert(r.SetTempoTimeSigMarker(proj,-1,t,-1,-1,bpm,num,den,false), 'marker refused')
+      local start, qn, _, a, b, tempo = r.TimeMap_GetMeasureInfo(proj,bar-1)
+      if a ~= num or b ~= den or math.abs(start-t)>1e-7 or math.abs(qn-q)>1e-7 or math.abs(tempo-bpm)>1e-6 then
+        -- A first insertion can also create a project-start marker.
+        for i=r.CountTempoTimeSigMarkers(proj)-1,count,-1 do
+          assert(r.DeleteTempoTimeSigMarker(proj,i), 'marker rollback failed; check project')
+        end
+        error('metre verification failed')
+      end
+      n,d = a,b
+    end)
+  end
+  return string.format(',"bar":%d,"seconds":%s,"start_qn":%s,"numerator":%d,"denominator":%d,"bpm":%s',
+                       bar,jnum(t),jnum(q),n,d,jnum(bpm))
+end
+
 local handlers = {}
 local function health(proj)
   local names = {}
@@ -791,11 +828,11 @@ local function health(proj)
     table.concat(names, ","), tostring(writable), tostring(reaper.GetPlayStateEx(proj) & 4 ~= 0))
 end
 
-handlers={batch_midi=batch_midi,health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
+handlers={metre=metre,add_metre=metre,batch_midi=batch_midi,health=health,bounce=bounce,inputs=recording,arm=recording,disarm=recording,record=recording,finish=recording,recorded=recording,
   transport=transport,play=transport,halt=transport,loop=transport,
   cursor=transport,marker=transport,["repeat"]=transport,fx_list=fx,params=fx,
   set_param=fx,set_preset=fx,takes=midi,notes=midi,insert_note=midi,edit_note=midi}
-local reads={health=true,inputs=true,recorded=true,transport=true,fx_list=true,params=true,takes=true,notes=true}
+local reads={metre=true,health=true,inputs=true,recorded=true,transport=true,fx_list=true,params=true,takes=true,notes=true}
 local function perform(proj,op,guid,value)
   local fn=handlers[op]
   if op=="bounce" then assert(not rec and not external_recording(),"recording in a project tab") end
@@ -806,7 +843,7 @@ local function perform(proj,op,guid,value)
   local args={}
   for arg in (value.."\t"):gmatch("([^\t]*)\t") do args[#args+1]=arg end
   local track
-  if fn~=batch_midi and fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
+  if fn~=metre and fn~=batch_midi and fn~=health and fn~=transport and op~="inputs" and not (op=="bounce" and guid=="-") then track=find_track(proj,guid) end
   return fn(proj,track,op,args)
 end
 

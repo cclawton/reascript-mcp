@@ -71,3 +71,9 @@ Ask before using a microphone. Choose a dedicated empty track and a safe recordi
 
 `hum_to_midi` takes `path`, a new `output` ending in `.mid`, `bpm`, `numerator` and `denominator`. Use up to 90 seconds of isolated voice. Leading rests and performance timing are retained approximately. Inspect slides and repeated pitches before importing to a separate track. MIDI velocity is fixed. The transcriber estimates one tuning offset for the whole take (`tuning_offset_cents`, positive for sharp, zero if no clear centre) and smooths vibrato separately within each voiced phrase. Check fast joined notes (especially around 120 ms), shifting tuning and melodies near the halfway point between semitones: the whole line can shift by one semitone. There is no automatic import, pitch correction of the audio, or remote listening service.
 Recording requires the same session, track and mono input used for `arm`. Manually armed or output-record tracks are refused. Stop recording in every tab before rendering. MIDI edits require a single take per item.
+
+## Plan metre before adding media
+
+Use `studio_bridge` without a track GUID. `metre` with `value: 9` reads bar 9 (project-relative, starting at 1): seconds, start_qn, numerator, denominator and bpm. Use start_qn for `batch_midi`.
+
+In a stopped 7/4 project at 120 BPM, preview `add_metre` with `[9,3,4]`, execute in a writable session, then repeat with `[17,7,4]`. Read those bars back: 28 and 40 seconds. Each append has one undo. Use bars 1–100000, numerator 1–32 and denominator 1, 2, 4, 8, 16 or 32. This preserves tempo. It refuses existing or later tempo markers, a final ramp and any media crossing or following the boundary. It does not rearrange existing takes.
