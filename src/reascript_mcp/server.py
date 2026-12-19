@@ -10,7 +10,7 @@ try:
 except ImportError:  # Allows pure unit tests without the MCP package installed.
     FastMCP = None  # type: ignore[assignment]
 
-from .audition import audition_ab
+from .audition import audition_ab, audition_set
 from .audition import guide_pair
 from .bridge import command, receipt
 from .audio import analyze, transcribe
@@ -20,6 +20,7 @@ from .preview import clone_preview
 from .tools.write_reascript_file import write_reascript_file
 
 _tool_registry: dict[str, dict[str, Any]] = {
+    "audition_set": {"description": "Compare multiple arrangements at matched loudness", "fn": audition_set},
     "audition_ab": {"description": "Compare arrangements at matched loudness", "fn": audition_ab},
     "guide_pair": {"description": "Export rehearsal and clean backing with count-in", "fn": guide_pair},
     "analyze_audio": {"description": "Measure local audio", "fn": analyze},
@@ -45,6 +46,7 @@ mcp = FastMCP("reascript-mcp") if FastMCP is not None else None
 
 if mcp is not None:
     mcp.tool()(guide_pair)
+    mcp.tool()(audition_set)
     mcp.tool()(audition_ab)
 
     @mcp.tool()

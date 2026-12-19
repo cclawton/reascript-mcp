@@ -106,6 +106,12 @@ In a stopped 7/4 project at 120 BPM, preview `add_metre` with `[9,3,4]`, execute
 2. Export one lead-in and the two alternatives separately using `bounce` on Preview.RPP or existing renders. Use matching channels and rates (mono or stereo, 16–96 kHz, up to 120 s per file). Align transitions at clean cuts; no crossfade is added.
 3. With the audio extra, call `audition_ab` with `{"lead":"lead.wav","a":"one.wav","b":"two.wav","seconds":8,"a_start":0,"b_start":1,"output_dir":"comparison"}`. Use absolute paths if the server runs elsewhere. The example skips one second of B. The tool measures the chosen sections (at least 0.4 s), attenuates the louder by the integrated LUFS difference, then prepends the same lead to both. A common peak trim keeps both under 0.95 full scale. Compare A.wav and B.wav. The output directory must be new; a failed disk write can leave partial output. The tool never edits the project or inputs.
 
+## Compare two to six arrangements
+
+With the audio extra, call `audition_set` with `lead` (a shared audio file), `variants` (ordered file paths), a new `output_dir` and `seconds` (0.4–120 per section). Optional `starts` gives one offset in seconds per file; `gap` defaults to one second. Use matching sample rates and channel counts. Sections are trimmed to the quietest integrated LUFS, then shared attenuation keeps the sample peak at or below 0.95. No compression or true-peak limiting.
+
+Listen to `comparison.wav` or the separate lettered WAVs. `cue_seconds` marks each identical lead-in and `variant_seconds` marks the actual changes. Temporary disk space is needed for the measured clips.
+
 ## Rehearse, then record without the guide
 
 1. From a disposable project export two separate stems over exactly the same time range: the backing **without** the scratch instrument, and the scratch instrument alone. Include leading rests. Check for bleed from effects returns. Equal lengths cannot prove musical alignment or isolation.
