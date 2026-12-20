@@ -16,7 +16,7 @@ from .bridge import command, receipt
 from .audio import analyze, transcribe
 from .tools.generate_reascript import generate_reascript
 from .tools.parse_rpp_project import parse_rpp_project
-from .preview import clone_preview
+from .preview import branch_song, clone_preview
 from .tools.write_reascript_file import write_reascript_file
 
 _tool_registry: dict[str, dict[str, Any]] = {
@@ -35,6 +35,7 @@ _tool_registry: dict[str, dict[str, Any]] = {
         "description": "Generate Lua ReaScripts for supported project-control actions.",
         "fn": generate_reascript,
     },
+    "branch_song": {"description": "Branch a saved song at a verified revision", "fn": branch_song},
     "clone_preview": {"description": "Validate and optionally clone a saved project", "fn": clone_preview},
     "write_reascript_file": {
         "description": "Generate and write a Lua ReaScript file for loading/running in Reaper.",
@@ -106,6 +107,7 @@ if mcp is not None:
         return json.dumps(generate_reascript(action, params), indent=2)
 
     mcp.tool()(clone_preview)
+    mcp.tool()(branch_song)
 
     @mcp.tool()
     def write_reascript_file_tool(

@@ -2,6 +2,14 @@
 
 For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup issues start with [the sample](docs/TRY_IT.md). These are development ideas, not available operations.
 
+## Song version management
+
+- [x] `branch_song`: copy saved projects with a parent revision and verified relative media.
+- [ ] `checkpoint_song`: create verified archives and report external dependencies.
+- [ ] `compare_versions`: report arrangement differences and render matched excerpts.
+- [ ] `promote_changes`: preview approved sections and refuse stale or protected changes.
+- [ ] `restore_version`: verify a checkpoint and restore into a fresh folder only.
+
 ## Offline project reading
 
 - [ ] Handle unquoted names, full tempo maps, markers, regions and routing.
