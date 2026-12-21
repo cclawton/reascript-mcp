@@ -1,6 +1,7 @@
 """Offline, byte-preserving preview clones of saved REAPER projects."""
 import hashlib
 import io
+import json
 import os
 import re
 import shutil
@@ -149,3 +150,64 @@ def clone_preview(project_path: str, output_dir: str, execute: bool = False) -> 
                 _write_verified(root, preview, io.BytesIO(raw), hashlib.sha256(raw).digest())
     return dict(project_path=str(project), preview_path=str(out / preview),
                 media=list(map(str, media)), executed=execute, verified=execute)
+
+
+def _snapshot(src, name):
+    with _reader(src, name) as stream:
+        raw = stream.read()
+    for line in raw.splitlines():
+        fields = line.split()
+        if fields and fields[0].upper() == b'RECORD_PATH':
+            if not 2 <= len(fields) <= 3 or any(
+                value not in (b'Media', b'"Media"', b'""') for value in fields[1:]
+            ):
+                raise ValueError('RECORD_PATH must be empty or Media')
+    hashes = {str(name): hashlib.sha256(raw).hexdigest()}
+    media = _media(raw)
+    for path in sorted(media):
+        if path.parts[0].casefold() in {name.name.casefold(), 'branch.json'}:
+            raise ValueError('FILE conflicts with branch metadata or project')
+        with _reader(src, path) as stream:
+            hashes[str(path)] = hashlib.file_digest(stream, 'sha256').hexdigest()
+    payload = json.dumps(hashes, sort_keys=True, separators=(',', ':')).encode()
+    revision = hashlib.sha256(payload).hexdigest()
+    return raw, hashes, revision
+
+
+def branch_song(project_path: str, output_dir: str, execute: bool = False,
+                expected_revision: str = '') -> dict:
+    """Plan an offline branch of a saved RPP. To copy, repeat with execute=true
+    and the plan's parent_revision as expected_revision. No unsaved edits or plugins.
+    """
+    project, out = Path(project_path), Path(output_dir)
+    if project.suffix.lower() != '.rpp' or not out.name:
+        raise ValueError('Expected a saved .rpp and a new output directory')
+    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
+        raise ValueError('No path traversal; execute must be boolean')
+    name = Path(project.name)
+    with _directory(project.parent) as src, _directory(out.parent) as parent:
+        try:
+            os.stat(out.name, dir_fd=parent, follow_symlinks=False)
+        except FileNotFoundError:
+            pass
+        else:
+            raise FileExistsError(str(out))
+        raw, hashes, revision = _snapshot(src, name)
+        media = sorted(set(hashes) - {str(name)})
+        if execute:
+            if expected_revision != revision:
+                raise ValueError('Missing or stale parent revision; plan again')
+            os.mkdir(out.name, 0o700, dir_fd=parent)
+            with _directory(Path(out.name), parent) as root:
+                for path in media:
+                    with _reader(src, Path(path)) as stream:
+                        _write_verified(root, Path(path), stream, bytes.fromhex(hashes[path]))
+                receipt = json.dumps(dict(version=1, project=name.name, sha256=hashes,
+                                          parent_revision=revision), sort_keys=True).encode()
+                _write_verified(root, Path('branch.json'), io.BytesIO(receipt),
+                                hashlib.sha256(receipt).digest())
+                if _snapshot(src, name)[2] != revision:
+                    raise ValueError('Source changed during copy; plan again')
+                _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
+    return dict(branch_path=str(out / name), media=media, parent_revision=revision,
+                executed=execute, verified=execute)

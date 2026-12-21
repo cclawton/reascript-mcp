@@ -75,6 +75,24 @@ Standalone generated Lua is not protected by the bridge. Review it before use. T
 
 Same-user local mailbox ~/.reascript-mcp (0700), serialized Python requests, short expiry, per-request receipts. Not a sandbox against other apps running as you. Remove the session file to disarm. No network listener. Run `uv run --extra dev --extra audio python -m pytest -q` for the Lua 5.4 fake-host tests as well as Python tests.
 
+## Branch a saved song offline
+
+Save first and stop recording. Use a trusted, self-contained project. `branch_song`
+reads the **disk** version, not REAPER's open tabs. It never opens or saves a tab.
+
+1. Call `branch_song` with `project_path` and a new `output_dir` under an existing
+   parent. The default dry run hashes the RPP and each distinct relative SOURCE FILE.
+2. Check `media` and `branch_path`. Repeat with `execute: true` and copy the exact
+   `parent_revision` into `expected_revision`. Re-plan if the song or media changed.
+3. Check `verified` before opening the branch. The original project filename is
+   preserved. Keep `branch.json` beside it: it records the baseline, not subsequent edits.
+
+Local POSIX folders only. The copy has independent media files. Explicit RECORD_PATH
+values must be empty or Media. Verify recording and render destinations before use:
+preferences, plugin libraries, routing to hardware and other external dependencies are
+not isolated. No project lock is taken. A failed copy may leave an incomplete folder;
+never open it or reuse it. This is not an archive, automatic merge or rollback.
+
 ## Clone a saved project offline
 
 Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed copy may leave a partial directory.
