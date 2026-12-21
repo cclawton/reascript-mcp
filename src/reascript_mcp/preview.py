@@ -178,6 +178,9 @@ def branch_song(project_path: str, output_dir: str, execute: bool = False,
                 expected_revision: str = '') -> dict:
     """Plan an offline branch of a saved RPP. To copy, repeat with execute=true
     and the plan's parent_revision as expected_revision. No unsaved edits or plugins.
+
+    Distinct relative SOURCE FILE paths are copied once. Projects with no media
+    files are valid and copy no audio.
     """
     project, out = Path(project_path), Path(output_dir)
     if project.suffix.lower() != '.rpp' or not out.name:

@@ -82,6 +82,9 @@ reads the **disk** version, not REAPER's open tabs. It never opens or saves a ta
 
 1. Call `branch_song` with `project_path` and a new `output_dir` under an existing
    parent. The default dry run hashes the RPP and each distinct relative SOURCE FILE.
+   The same path listed more than once is copied once, and every reference stays in
+   the project. A saved project with no FILE lines, such as MIDI only, needs no dummy
+   audio and reports an empty media list.
 2. Check `media` and `branch_path`. Repeat with `execute: true` and copy the exact
    `parent_revision` into `expected_revision`. Re-plan if the song or media changed.
 3. Check `verified` before opening the branch. The original project filename is
