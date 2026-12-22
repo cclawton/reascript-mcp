@@ -97,6 +97,23 @@ not isolated. No project lock is taken. A failed checksum removes that file and 
 not publish the project. A failed copy may still leave an incomplete folder; never
 open it or reuse it. This is not an archive, automatic merge or rollback.
 
+## Checkpoint a saved song offline
+
+Save first. `checkpoint_song` reads the disk project, not an open tab, and never opens REAPER.
+
+1. Call it with `project_path` and a new `output_dir` under an existing parent. The dry run
+   lists distinct relative SOURCE FILE media and `external` dependencies. Absolute paths,
+   traversal, plugins (VST, VST3, AU, JS, CLAP) and a RECORD_PATH other than Media are
+   reported and not opened or copied.
+2. Repeat with `execute: true` only after checking that list. The archive keeps the
+   original filename, relative media and `checkpoint.json` (hashes plus the same external
+   list). `verified` means those checksums matched.
+3. Do not reuse an existing folder. A failed checksum removes that file and does not
+   publish the project. Other files from a failed copy may remain.
+
+This is not a branch, comparison, promotion or restore. Plugin libraries and files
+outside the project stay where they are.
+
 ## Clone a saved project offline
 
 Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed checksum removes that file and does not publish the project. A failed copy may still leave a partial directory.

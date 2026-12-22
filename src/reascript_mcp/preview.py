@@ -18,7 +18,7 @@ _PARENTS = {
 }
 
 
-def _reference(value: str) -> Path:
+def _file_name(value: str) -> str:
     if not value:
         raise ValueError('Missing FILE path')
     if value[0] in "\"'`":
@@ -27,9 +27,20 @@ def _reference(value: str) -> Path:
             raise ValueError('Malformed quoted FILE path')
     else:
         name = value.split(maxsplit=1)[0]
+    return name
+
+
+def _relative_media(name: str):
     path = Path(name.replace('\\', '/'))
     if (not path.name or path.is_absolute() or '..' in path.parts or ':' in name
             or name.startswith('~') or name.endswith(('/', '\\'))):
+        return None
+    return path
+
+
+def _reference(value: str) -> Path:
+    path = _relative_media(_file_name(value))
+    if path is None:
         raise ValueError('Expected a relative FILE path without traversal')
     return path
 
@@ -70,6 +81,91 @@ def _media(raw: bytes) -> list[Path]:
     if not closed:
         raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
     return list(files)
+
+
+_PLUGINS = {'VST', 'VST3', 'AU', 'JS', 'CLAP'}
+
+
+def _plugin_reference(rest: str, tag: str) -> str:
+    rest = rest.strip()
+    if rest and rest[0] in "\"'`":
+        name, end, _ = rest[1:].partition(rest[0])
+        if not end:
+            raise ValueError('Malformed quoted plugin name')
+        if name:
+            return name
+    return tag
+
+
+def _record_reference(rest: str):
+    fields = rest.split()
+    if 1 <= len(fields) <= 2 and all(item in {'Media', '"Media"', '""'} for item in fields):
+        return None
+    if len(fields) == 1:
+        return _file_name(fields[0])
+    return rest.strip() or 'RECORD_PATH'
+
+
+def _inventory(raw: bytes):
+    """Relative SOURCE files, plus external files, plugins and record paths."""
+    stack = []
+    media = []
+    seen = set()
+    external = []
+    reported = set()
+    closed = False
+
+    def add(kind, reference):
+        key = (kind, reference)
+        if key not in reported:
+            reported.add(key)
+            external.append(dict(kind=kind, reference=reference))
+
+    for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        error = f'Invalid RPP chunk at line {number}'
+        if closed or '\0' in line:
+            raise ValueError(error)
+        fields = line.split(maxsplit=1)
+        key = fields[0]
+        rest = fields[1] if len(fields) == 2 else ''
+        if key.startswith('<'):
+            tag = key[1:]
+            if line.endswith('>') or not re.fullmatch(r'[A-Za-z0-9_:.+-]+', tag):
+                raise ValueError(error)
+            if (not stack) != (tag == 'REAPER_PROJECT'):
+                raise ValueError(error)
+            if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
+                raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
+            if tag in _PLUGINS:
+                add('plugin', _plugin_reference(rest, tag))
+            stack.append(tag)
+        elif not stack:
+            raise ValueError(error)
+        elif key.startswith('>'):
+            if line != '>':
+                raise ValueError(error)
+            stack.pop()
+            closed = not stack
+        elif key == 'FILE':
+            if stack[-1] != 'SOURCE' or not rest:
+                raise ValueError(error)
+            name = _file_name(rest)
+            path = _relative_media(name)
+            if path is None:
+                add('file', name)
+            elif path not in seen:
+                seen.add(path)
+                media.append(path)
+        elif key == 'RECORD_PATH':
+            reference = _record_reference(rest)
+            if reference is not None:
+                add('record_path', reference)
+    if not closed:
+        raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
+    return media, external
 
 
 @contextmanager
@@ -219,3 +315,45 @@ def branch_song(project_path: str, output_dir: str, execute: bool = False,
                 _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
     return dict(branch_path=str(out / name), media=media, parent_revision=revision,
                 executed=execute, verified=execute)
+
+
+def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:
+    """Plan an offline archive of a saved RPP. External files and plugins are reported only.
+
+    The default dry run creates nothing and does not open absolute or traversing paths.
+    Execute copies relative media into a new directory and writes the project last.
+    A failed checksum removes that file and does not publish the project.
+    """
+    project, out = _saved_target(project_path, output_dir, execute)
+    name = Path(project.name)
+    with _directory(project.parent) as src, _directory(out.parent) as parent:
+        _absent(parent, out)
+        with _reader(src, name) as saved:
+            raw = saved.read()
+        media, external = _inventory(raw)
+        hashes = {str(name): hashlib.sha256(raw).hexdigest()}
+        for path in media:
+            if path == name or path.parts[0].casefold() == 'checkpoint.json':
+                raise ValueError('FILE conflicts with checkpoint metadata or project')
+            with _reader(src, path) as stream:
+                hashes[str(path)] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if execute:
+            os.mkdir(out.name, 0o700, dir_fd=parent)
+            with _directory(Path(out.name), parent) as root:
+                for path in media:
+                    with _reader(src, path) as stream:
+                        _write_verified(root, path, stream, bytes.fromhex(hashes[str(path)]))
+                receipt = json.dumps(dict(version=1, project=name.name, sha256=hashes,
+                                          external=external), sort_keys=True).encode()
+                _write_verified(root, Path('checkpoint.json'), io.BytesIO(receipt),
+                                hashlib.sha256(receipt).digest())
+                with _reader(src, name) as saved:
+                    if saved.read() != raw:
+                        raise ValueError('Source changed during copy; plan again')
+                for path in media:
+                    with _reader(src, path) as stream:
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[str(path)]:
+                            raise ValueError('Source changed during copy; plan again')
+                _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
+    return dict(archive_path=str(out / name), media=list(map(str, media)),
+                external=external, executed=execute, verified=execute)

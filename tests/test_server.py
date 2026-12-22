@@ -5,6 +5,7 @@ def test_tool_registry_exposes_initial_reascript_tools() -> None:
     assert set(_tool_registry) == {
         "clone_preview",
         "branch_song",
+        "checkpoint_song",
         "parse_rpp_project",
         "generate_reascript",
         "write_reascript_file",
