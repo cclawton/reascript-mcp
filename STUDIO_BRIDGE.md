@@ -93,12 +93,13 @@ reads the **disk** version, not REAPER's open tabs. It never opens or saves a ta
 Local POSIX folders only. The copy has independent media files. Explicit RECORD_PATH
 values must be empty or Media. Verify recording and render destinations before use:
 preferences, plugin libraries, routing to hardware and other external dependencies are
-not isolated. No project lock is taken. A failed copy may leave an incomplete folder;
-never open it or reuse it. This is not an archive, automatic merge or rollback.
+not isolated. No project lock is taken. A failed checksum removes that file and does
+not publish the project. A failed copy may still leave an incomplete folder; never
+open it or reuse it. This is not an archive, automatic merge or rollback.
 
 ## Clone a saved project offline
 
-Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed copy may leave a partial directory.
+Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed checksum removes that file and does not publish the project. A failed copy may still leave a partial directory.
 
 Use trusted local projects only. This is not a sandbox: plugin dependencies and embedded recording or render paths remain unchanged. Unsaved edits are not copied. Inspect paths before using the copy. Nothing opens in REAPER automatically.
 

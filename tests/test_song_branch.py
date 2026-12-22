@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -107,6 +108,20 @@ def test_source_change_during_copy_never_publishes_project(song, monkeypatch):
     monkeypatch.setattr(preview, '_write_verified', change)
     with pytest.raises(ValueError, match='changed'):
         preview.branch_song(src, out, True, rev)
+    assert not (out / src.name).exists()
+
+
+def test_failed_project_verification_does_not_publish_branch(song, monkeypatch):
+    src, _, out = song
+    rev = preview.branch_song(str(src), str(out))['parent_revision']
+
+    def corrupt_project(source, dest):
+        data = source.read()
+        dest.write(b'not-the-project' if data.startswith(b'<REAPER_PROJECT') else data)
+
+    monkeypatch.setattr(shutil, 'copyfileobj', corrupt_project)
+    with pytest.raises(OSError, match='verification'):
+        preview.branch_song(str(src), str(out), True, rev)
     assert not (out / src.name).exists()
 
 

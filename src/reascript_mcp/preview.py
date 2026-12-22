@@ -107,29 +107,42 @@ def _write_verified(root, path, source, digest):
         with os.fdopen(os.open(path.name, flags, 0o600, dir_fd=parent), 'wb') as dest:
             shutil.copyfileobj(source, dest)
     with _reader(root, path) as copied:
-        if hashlib.file_digest(copied, 'sha256').digest() != digest:
-            raise OSError(f'Copy verification failed: {path}')
+        matched = hashlib.file_digest(copied, 'sha256').digest() == digest
+    if not matched:
+        with _directory(path.parent, root) as parent:
+            os.unlink(path.name, dir_fd=parent)
+        raise OSError(f'Copy verification failed: {path}')
+
+
+def _saved_target(project_path, output_dir, execute):
+    """Shared path rules for a new directory beside a saved project."""
+    project, out = Path(project_path), Path(output_dir)
+    if project.suffix.lower() != '.rpp' or not out.name:
+        raise ValueError('Expected a saved .rpp and a new output directory')
+    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
+        raise ValueError('No path traversal; execute must be boolean')
+    return project, out
+
+
+def _absent(parent, out):
+    try:
+        os.stat(out.name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise FileExistsError(str(out))
 
 
 def clone_preview(project_path: str, output_dir: str, execute: bool = False) -> dict:
     """Plan a saved .rpp clone. Execute only into a new directory under an existing parent.
 
     Copies relative SOURCE FILE media, not plugin dependencies or unsaved edits.
-    A failed copy may leave a partial directory; never reuses an existing one.
+    A failed checksum removes that file and does not publish the project.
+    Other files from a failed copy may remain; never reuse the directory.
     """
-    project, out = Path(project_path), Path(output_dir)
-    if project.suffix.lower() != '.rpp' or not out.name:
-        raise ValueError('Expected a saved .rpp and a new output directory')
-    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
-        raise ValueError('No path traversal; execute must be boolean')
+    project, out = _saved_target(project_path, output_dir, execute)
     name = Path(project.name)
     with _directory(project.parent) as src, _directory(out.parent) as parent:
-        try:
-            os.stat(out.name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(str(out))
+        _absent(parent, out)
         with _reader(src, name) as saved:
             raw = saved.read()
         media = _media(raw)
@@ -180,21 +193,13 @@ def branch_song(project_path: str, output_dir: str, execute: bool = False,
     and the plan's parent_revision as expected_revision. No unsaved edits or plugins.
 
     Distinct relative SOURCE FILE paths are copied once. Projects with no media
-    files are valid and copy no audio.
+    files are valid and copy no audio. A failed checksum removes that file and
+    does not publish the project. An incomplete folder is never reused.
     """
-    project, out = Path(project_path), Path(output_dir)
-    if project.suffix.lower() != '.rpp' or not out.name:
-        raise ValueError('Expected a saved .rpp and a new output directory')
-    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
-        raise ValueError('No path traversal; execute must be boolean')
+    project, out = _saved_target(project_path, output_dir, execute)
     name = Path(project.name)
     with _directory(project.parent) as src, _directory(out.parent) as parent:
-        try:
-            os.stat(out.name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(str(out))
+        _absent(parent, out)
         raw, hashes, revision = _snapshot(src, name)
         media = sorted(set(hashes) - {str(name)})
         if execute:
