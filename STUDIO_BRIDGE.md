@@ -136,6 +136,22 @@ bytes are not compared. Tempo curves inside TEMPOENVEX are not compared. Tracks 
 not matched by name or GUID, so a reorder looks like changes at each index. This does
 not copy, promote or restore either version.
 
+## Restore a checkpoint into a new folder
+
+Save first. `restore_version` reads a `checkpoint_song` archive, not an open tab, and never opens REAPER.
+
+1. Call it with `archive_dir` (the checkpoint folder) and a new `output_dir` under an existing parent.
+   The dry run checks every `checkpoint.json` checksum against the archived project and relative media.
+   It reports `media` and `external`. Absolute paths and plugins are not opened. Nothing is written.
+   `verified` means those archive checksums matched.
+2. Repeat with `execute: true` only after that check. The new folder receives the relative media and,
+   last, the original project file. The archive, including `checkpoint.json`, is left unchanged.
+3. Do not reuse an existing folder. A failed checksum removes that restored file and does not publish
+   the project. Other files from a failed copy may remain. A missing or tampered archive file creates
+   no folder.
+
+This does not compare, promote, or overwrite either the archive or an existing song.
+
 ## Clone a saved project offline
 
 Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed checksum removes that file and does not publish the project. A failed copy may still leave a partial directory.

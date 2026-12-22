@@ -516,3 +516,83 @@ def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -
                 _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
     return dict(archive_path=str(out / name), media=list(map(str, media)),
                 external=external, executed=execute, verified=execute)
+
+
+def _plain_dir(path):
+    folder = Path(path)
+    if not folder.name or '..' in folder.parts:
+        raise ValueError('No path traversal')
+    return folder
+
+
+def _checkpoint_file(name):
+    if not isinstance(name, str) or not name or name.endswith(('/', '\\')) or ':' in name or name.startswith('~'):
+        raise ValueError('Invalid checkpoint path')
+    path = Path(name.replace('\\', '/'))
+    if path.is_absolute() or '..' in path.parts:
+        raise ValueError('Invalid checkpoint path')
+    return path
+
+
+def _verified_manifest(root):
+    with _reader(root, Path('checkpoint.json')) as stream:
+        try:
+            manifest = json.loads(stream.read().decode('utf-8'))
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError('Invalid checkpoint') from exc
+    project, hashes, external = (manifest.get(key) if isinstance(manifest, dict) else None
+                                 for key in ('project', 'sha256', 'external'))
+    if not isinstance(manifest, dict) or manifest.get('version') != 1 or not isinstance(hashes, dict):
+        raise ValueError('Invalid checkpoint')
+    if not isinstance(project, str) or Path(project).name != project or not project.lower().endswith('.rpp'):
+        raise ValueError('Invalid checkpoint project')
+    if project not in hashes or not isinstance(external, list):
+        raise ValueError('Invalid checkpoint')
+    for item in external:
+        if (not isinstance(item, dict) or not isinstance(item.get('kind'), str)
+                or not isinstance(item.get('reference'), str)):
+            raise ValueError('Invalid checkpoint')
+    media = []
+    for name, digest in hashes.items():
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('Invalid checkpoint checksum')
+        with _reader(root, _checkpoint_file(name)) as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != digest:
+            raise ValueError('Checkpoint checksum mismatch')
+        if name != project:
+            media.append(name)
+    return project, sorted(media), external, hashes
+
+
+def restore_version(archive_dir: str, output_dir: str, execute: bool = False) -> dict:
+    """Verify a checkpoint and optionally copy it into a new directory.
+
+    The default dry run writes nothing and does not open external dependencies.
+    The archive is not modified. Media is copied before the project. A failed
+    checksum removes that file and does not publish the project. Never reuse
+    an incomplete folder.
+    """
+    archive, out = _plain_dir(archive_dir), _plain_dir(output_dir)
+    if not isinstance(execute, bool):
+        raise ValueError('execute must be boolean')
+    with _directory(archive) as root, _directory(out.parent) as parent:
+        _absent(parent, out)
+        project, media, external, hashes = _verified_manifest(root)
+        if execute:
+            os.mkdir(out.name, 0o700, dir_fd=parent)
+            with _directory(Path(out.name), parent) as copied:
+                for name in media:
+                    with _reader(root, Path(name)) as stream:
+                        _write_verified(copied, Path(name), stream, bytes.fromhex(hashes[name]))
+                for name in media:
+                    with _reader(root, Path(name)) as stream:
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[name]:
+                            raise ValueError('Checkpoint changed during copy')
+                with _reader(root, Path(project)) as stream:
+                    raw = stream.read()
+                if hashlib.sha256(raw).hexdigest() != hashes[project]:
+                    raise ValueError('Checkpoint changed during copy')
+                _write_verified(copied, Path(project), io.BytesIO(raw), bytes.fromhex(hashes[project]))
+    return dict(project_path=str(out / project), media=media, external=external,
+                executed=execute, verified=True)
