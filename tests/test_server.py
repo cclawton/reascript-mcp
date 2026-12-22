@@ -6,6 +6,7 @@ def test_tool_registry_exposes_initial_reascript_tools() -> None:
         "clone_preview",
         "branch_song",
         "checkpoint_song",
+        "compare_versions",
         "parse_rpp_project",
         "generate_reascript",
         "write_reascript_file",

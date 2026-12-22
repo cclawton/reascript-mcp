@@ -114,6 +114,28 @@ Save first. `checkpoint_song` reads the disk project, not an open tab, and never
 This is not a branch, comparison, promotion or restore. Plugin libraries and files
 outside the project stay where they are.
 
+## Compare two saved arrangements offline
+
+`compare_versions` reads two saved `.rpp` files and reports arrangement differences.
+It does not render audio, open referenced media, write a directory, or start REAPER.
+
+Call it with `left_path` and `right_path`. `identical` is true only when the compared
+arrangement matches. `differences` lists changes by file order:
+
+- `tempo`: every project-level TEMPO line, including a later metre change
+- `markers[n].id`, `.position` and `.name`
+- `tracks[n].name` and each item's position, length, name, first mute number and sources
+
+A source is its type and the FILE text. Absolute paths and traversal in that text are
+reported and not opened. An added or removed track, marker or item is the whole
+entry, with the other side null. Symlinks and `..` in either project path are rejected.
+An unclosed project is rejected and nothing is written.
+
+Plugins, recording paths, MIDI notes, track mute and volume, marker colours and media
+bytes are not compared. Tempo curves inside TEMPOENVEX are not compared. Tracks are
+not matched by name or GUID, so a reorder looks like changes at each index. This does
+not copy, promote or restore either version.
+
 ## Clone a saved project offline
 
 Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed checksum removes that file and does not publish the project. A failed copy may still leave a partial directory.

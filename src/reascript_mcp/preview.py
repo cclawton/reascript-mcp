@@ -317,6 +317,165 @@ def branch_song(project_path: str, output_dir: str, execute: bool = False,
                 executed=execute, verified=execute)
 
 
+def _saved_project(project_path):
+    project = Path(project_path)
+    if project.suffix.lower() != '.rpp' or not project.name:
+        raise ValueError('Expected a saved .rpp')
+    if '..' in project.parts:
+        raise ValueError('No path traversal')
+    return project
+
+
+def _read_saved(project):
+    with _directory(project.parent) as src, _reader(src, Path(project.name)) as saved:
+        return saved.read()
+
+
+def _whole_number(token):
+    if not re.fullmatch(r'[+-]?\d+', token):
+        raise ValueError(f'Invalid number: {token}')
+    return int(token)
+
+
+def _tempo_line(rest):
+    tokens = rest.split()
+    if len(tokens) < 3:
+        raise ValueError('Invalid TEMPO')
+    values = []
+    for token in tokens:
+        values.append(_whole_number(token) if re.fullmatch(r'[+-]?\d+', token) else float(token))
+    return values
+
+
+def _marker_line(rest):
+    fields = rest.split(maxsplit=2)
+    if len(fields) < 2:
+        raise ValueError('Invalid MARKER')
+    name = _file_name(fields[2]) if len(fields) == 3 else ''
+    return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name)
+
+
+def _arrangement(raw):
+    """Tempo lines, markers, track names and item placement. Plugins are ignored."""
+    stack, tracks, track_stack = [], [], []
+    item = None
+    sources = []
+    tempo, markers = [], []
+    closed = False
+    for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        error = f'Invalid RPP chunk at line {number}'
+        if closed or '\0' in line:
+            raise ValueError(error)
+        fields = line.split(maxsplit=1)
+        key, rest = fields[0], fields[1] if len(fields) == 2 else ''
+        if key.startswith('<'):
+            tag = key[1:]
+            if line.endswith('>') or not re.fullmatch(r'[A-Za-z0-9_:.+-]+', tag):
+                raise ValueError(error)
+            if (not stack) != (tag == 'REAPER_PROJECT'):
+                raise ValueError(error)
+            if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
+                raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
+            if tag == 'TRACK':
+                track_stack.append(dict(name='', items=[]))
+                tracks.append(track_stack[-1])
+                item, sources = None, []
+            elif tag == 'ITEM':
+                item = dict(position=None, length=None, name='', mute=0, sources=[])
+                track_stack[-1]['items'].append(item)
+                sources = []
+            elif tag == 'SOURCE':
+                sources.append(dict(type=rest.split(maxsplit=1)[0] if rest else '', file=''))
+                if item is not None:
+                    item['sources'].append(sources[-1])
+            stack.append(tag)
+        elif not stack:
+            raise ValueError(error)
+        elif key.startswith('>'):
+            if line != '>':
+                raise ValueError(error)
+            tag = stack.pop()
+            closed = not stack
+            if tag == 'TRACK' and track_stack:
+                track_stack.pop()
+                item, sources = None, []
+            elif tag == 'ITEM':
+                item, sources = None, []
+            elif tag == 'SOURCE' and sources:
+                sources.pop()
+        elif key == 'FILE':
+            if stack[-1] != 'SOURCE' or not rest or not sources or sources[-1]['file']:
+                raise ValueError(error)
+            sources[-1]['file'] = _file_name(rest)
+        elif stack[-1] == 'REAPER_PROJECT' and key == 'TEMPO':
+            tempo.append(_tempo_line(rest))
+        elif stack[-1] == 'REAPER_PROJECT' and key == 'MARKER':
+            markers.append(_marker_line(rest))
+        elif stack[-1] == 'TRACK' and key == 'NAME':
+            track_stack[-1]['name'] = _file_name(rest) if rest else ''
+        elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
+            item['name'] = _file_name(rest) if rest else ''
+        elif item is not None and stack[-1] == 'ITEM' and key in {'POSITION', 'LENGTH'}:
+            if not rest:
+                raise ValueError(error)
+            item[key.lower()] = float(rest.split(maxsplit=1)[0])
+        elif item is not None and stack[-1] == 'ITEM' and key == 'MUTE':
+            if not rest:
+                raise ValueError(error)
+            item['mute'] = _whole_number(rest.split(maxsplit=1)[0])
+    if not closed:
+        raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
+    return dict(tempo=tempo, markers=markers, tracks=tracks)
+
+
+def _replace(path, left, right, diffs):
+    diffs.append(dict(path=path, left=left, right=right))
+
+
+def _diff_entries(path, left, right, diffs, fields):
+    shared = []
+    for index in range(max(len(left), len(right))):
+        here = f'{path}[{index}]'
+        if index >= len(left) or index >= len(right):
+            _replace(here, left[index] if index < len(left) else None,
+                     right[index] if index < len(right) else None, diffs)
+            continue
+        shared.append(index)
+        for field in fields:
+            if left[index][field] != right[index][field]:
+                _replace(f'{here}.{field}', left[index][field], right[index][field], diffs)
+    return shared
+
+
+def _arrangement_diff(left, right):
+    diffs = []
+    if left['tempo'] != right['tempo']:
+        _replace('tempo', left['tempo'], right['tempo'], diffs)
+    _diff_entries('markers', left['markers'], right['markers'], diffs, ('id', 'position', 'name'))
+    for index in _diff_entries('tracks', left['tracks'], right['tracks'], diffs, ('name',)):
+        _diff_entries(f'tracks[{index}].items', left['tracks'][index]['items'],
+                      right['tracks'][index]['items'], diffs,
+                      ('position', 'length', 'name', 'mute', 'sources'))
+    return diffs
+
+
+def compare_versions(left_path: str, right_path: str) -> dict:
+    """Report arrangement differences between two saved .rpp files.
+
+    Reads those files only. Does not render audio, open referenced media,
+    write a directory, or start REAPER. Plugins, MIDI notes, track volume
+    and media bytes are not compared. Tracks and items are matched in file
+    order, not by name or GUID.
+    """
+    left, right = _saved_project(left_path), _saved_project(right_path)
+    differences = _arrangement_diff(_arrangement(_read_saved(left)), _arrangement(_read_saved(right)))
+    return dict(left_path=str(left), right_path=str(right), identical=not differences,
+                differences=differences)
+
+
 def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:
     """Plan an offline archive of a saved RPP. External files and plugins are reported only.
 
