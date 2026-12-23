@@ -5,10 +5,11 @@ For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup iss
 ## Song version management
 
 - [x] `branch_song`: copy saved projects with a parent revision and verified relative media.
-- [ ] `checkpoint_song`: create verified archives and report external dependencies.
-- [ ] `compare_versions`: report arrangement differences and render matched excerpts.
+- [x] `checkpoint_song`: create verified archives and report external dependencies.
+- [x] `compare_versions`: report arrangement differences between two saved projects. No audio render.
+- [ ] `compare_versions` excerpts: render matched audio for the reported differences.
 - [ ] `promote_changes`: preview approved sections and refuse stale or protected changes.
-- [ ] `restore_version`: verify a checkpoint and restore into a fresh folder only.
+- [x] `restore_version`: verify a checkpoint and restore into a fresh folder only.
 
 ## Offline project reading
 

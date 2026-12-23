@@ -1,4 +1,5 @@
 import json
+import shutil
 from pathlib import Path
 
 import pytest
@@ -33,6 +34,42 @@ def test_branch_records_parent_and_has_independent_media(song):
     assert media.read_bytes() == b'first take'
     with pytest.raises(FileExistsError):
         preview.branch_song(str(src), str(out), True, plan['parent_revision'])
+
+
+def test_media_free_midi_project_needs_no_audio(tmp_path):
+    src = tmp_path / 'Midi.RPP'
+    out = tmp_path / 'alternate'
+    src.write_bytes(b'<REAPER_PROJECT 0.1\nRECORD_PATH "Media" ""\n'
+                    b'<TRACK\n<ITEM\n<SOURCE MIDI\n>\n>\n>\n>')
+    plan = preview.branch_song(str(src), str(out))
+    assert plan['media'] == []
+    result = preview.branch_song(str(src), str(out), True, plan['parent_revision'])
+    assert result['media'] == [] and result['verified']
+    assert (out / src.name).read_bytes() == src.read_bytes()
+    receipt = json.loads((out / 'branch.json').read_text())
+    assert list(receipt['sha256']) == [src.name]
+    assert not [p for p in out.rglob('*') if p.suffix.lower() in {'.wav', '.mp3', '.flac', '.aif', '.aiff', '.ogg'}]
+
+
+def test_repeated_media_reference_is_copied_once(tmp_path):
+    src = tmp_path / 'Demo.RPP'
+    media = tmp_path / 'Media' / 'one.wav'
+    out = tmp_path / 'alternate'
+    media.parent.mkdir()
+    media.write_bytes(b'first take')
+    src.write_bytes(b'<REAPER_PROJECT 0.1\nRECORD_PATH "Media" ""\n'
+                    b'<TRACK\n<ITEM\n<SOURCE WAVE\nFILE "Media/one.wav"\n>\n>\n'
+                    b'<ITEM\n<SOURCE WAVE\nFILE "Media/one.wav"\n>\n>\n>\n>')
+    plan = preview.branch_song(str(src), str(out))
+    assert plan['media'] == ['Media/one.wav']
+    result = preview.branch_song(str(src), str(out), True, plan['parent_revision'])
+    assert result['media'] == ['Media/one.wav']
+    assert (out / src.name).read_bytes().count(b'FILE "Media/one.wav"') == 2
+    copies = list(out.rglob('*.wav'))
+    assert copies == [out / 'Media/one.wav']
+    assert copies[0].read_bytes() == media.read_bytes()
+    copies[0].write_bytes(b'another take')
+    assert media.read_bytes() == b'first take'
 
 
 @pytest.mark.parametrize('target', ['project', 'media', 'missing'])
@@ -71,6 +108,20 @@ def test_source_change_during_copy_never_publishes_project(song, monkeypatch):
     monkeypatch.setattr(preview, '_write_verified', change)
     with pytest.raises(ValueError, match='changed'):
         preview.branch_song(src, out, True, rev)
+    assert not (out / src.name).exists()
+
+
+def test_failed_project_verification_does_not_publish_branch(song, monkeypatch):
+    src, _, out = song
+    rev = preview.branch_song(str(src), str(out))['parent_revision']
+
+    def corrupt_project(source, dest):
+        data = source.read()
+        dest.write(b'not-the-project' if data.startswith(b'<REAPER_PROJECT') else data)
+
+    monkeypatch.setattr(shutil, 'copyfileobj', corrupt_project)
+    with pytest.raises(OSError, match='verification'):
+        preview.branch_song(str(src), str(out), True, rev)
     assert not (out / src.name).exists()
 
 

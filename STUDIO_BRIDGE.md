@@ -82,6 +82,9 @@ reads the **disk** version, not REAPER's open tabs. It never opens or saves a ta
 
 1. Call `branch_song` with `project_path` and a new `output_dir` under an existing
    parent. The default dry run hashes the RPP and each distinct relative SOURCE FILE.
+   The same path listed more than once is copied once, and every reference stays in
+   the project. A saved project with no FILE lines, such as MIDI only, needs no dummy
+   audio and reports an empty media list.
 2. Check `media` and `branch_path`. Repeat with `execute: true` and copy the exact
    `parent_revision` into `expected_revision`. Re-plan if the song or media changed.
 3. Check `verified` before opening the branch. The original project filename is
@@ -90,12 +93,68 @@ reads the **disk** version, not REAPER's open tabs. It never opens or saves a ta
 Local POSIX folders only. The copy has independent media files. Explicit RECORD_PATH
 values must be empty or Media. Verify recording and render destinations before use:
 preferences, plugin libraries, routing to hardware and other external dependencies are
-not isolated. No project lock is taken. A failed copy may leave an incomplete folder;
-never open it or reuse it. This is not an archive, automatic merge or rollback.
+not isolated. No project lock is taken. A failed checksum removes that file and does
+not publish the project. A failed copy may still leave an incomplete folder; never
+open it or reuse it. This is not an archive, automatic merge or rollback.
+
+## Checkpoint a saved song offline
+
+Save first. `checkpoint_song` reads the disk project, not an open tab, and never opens REAPER.
+
+1. Call it with `project_path` and a new `output_dir` under an existing parent. The dry run
+   lists distinct relative SOURCE FILE media and `external` dependencies. Absolute paths,
+   traversal, plugins (VST, VST3, AU, JS, CLAP) and a RECORD_PATH other than Media are
+   reported and not opened or copied.
+2. Repeat with `execute: true` only after checking that list. The archive keeps the
+   original filename, relative media and `checkpoint.json` (hashes plus the same external
+   list). `verified` means those checksums matched.
+3. Do not reuse an existing folder. A failed checksum removes that file and does not
+   publish the project. Other files from a failed copy may remain.
+
+This is not a branch, comparison, promotion or restore. Plugin libraries and files
+outside the project stay where they are.
+
+## Compare two saved arrangements offline
+
+`compare_versions` reads two saved `.rpp` files and reports arrangement differences.
+It does not render audio, open referenced media, write a directory, or start REAPER.
+
+Call it with `left_path` and `right_path`. `identical` is true only when the compared
+arrangement matches. `differences` lists changes by file order:
+
+- `tempo`: every project-level TEMPO line, including a later metre change
+- `markers[n].id`, `.position` and `.name`
+- `tracks[n].name` and each item's position, length, name, first mute number and sources
+
+A source is its type and the FILE text. Absolute paths and traversal in that text are
+reported and not opened. An added or removed track, marker or item is the whole
+entry, with the other side null. Symlinks and `..` in either project path are rejected.
+An unclosed project is rejected and nothing is written.
+
+Plugins, recording paths, MIDI notes, track mute and volume, marker colours and media
+bytes are not compared. Tempo curves inside TEMPOENVEX are not compared. Tracks are
+not matched by name or GUID, so a reorder looks like changes at each index. This does
+not copy, promote or restore either version.
+
+## Restore a checkpoint into a new folder
+
+Save first. `restore_version` reads a `checkpoint_song` archive, not an open tab, and never opens REAPER.
+
+1. Call it with `archive_dir` (the checkpoint folder) and a new `output_dir` under an existing parent.
+   The dry run checks every `checkpoint.json` checksum against the archived project and relative media.
+   It reports `media` and `external`. Absolute paths and plugins are not opened. Nothing is written.
+   `verified` means those archive checksums matched.
+2. Repeat with `execute: true` only after that check. The new folder receives the relative media and,
+   last, the original project file. The archive, including `checkpoint.json`, is left unchanged.
+3. Do not reuse an existing folder. A failed checksum removes that restored file and does not publish
+   the project. Other files from a failed copy may remain. A missing or tampered archive file creates
+   no folder.
+
+This does not compare, promote, or overwrite either the archive or an existing song.
 
 ## Clone a saved project offline
 
-Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed copy may leave a partial directory.
+Call `clone_preview` with `project_path` and `output_dir` (new directory under an existing parent). Check the media list first. Repeat with `execute:true` to copy relative SOURCE FILE media and write a byte-identical `Preview.RPP` last. The tool checks chunk nesting and SHA-256 copies; it rejects misplaced items, absolute media paths, traversal, symlinks and existing outputs. A failed checksum removes that file and does not publish the project. A failed copy may still leave a partial directory.
 
 Use trusted local projects only. This is not a sandbox: plugin dependencies and embedded recording or render paths remain unchanged. Unsaved edits are not copied. Inspect paths before using the copy. Nothing opens in REAPER automatically.
 

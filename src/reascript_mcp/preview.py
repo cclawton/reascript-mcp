@@ -18,7 +18,7 @@ _PARENTS = {
 }
 
 
-def _reference(value: str) -> Path:
+def _file_name(value: str) -> str:
     if not value:
         raise ValueError('Missing FILE path')
     if value[0] in "\"'`":
@@ -27,9 +27,20 @@ def _reference(value: str) -> Path:
             raise ValueError('Malformed quoted FILE path')
     else:
         name = value.split(maxsplit=1)[0]
+    return name
+
+
+def _relative_media(name: str):
     path = Path(name.replace('\\', '/'))
     if (not path.name or path.is_absolute() or '..' in path.parts or ':' in name
             or name.startswith('~') or name.endswith(('/', '\\'))):
+        return None
+    return path
+
+
+def _reference(value: str) -> Path:
+    path = _relative_media(_file_name(value))
+    if path is None:
         raise ValueError('Expected a relative FILE path without traversal')
     return path
 
@@ -72,6 +83,90 @@ def _media(raw: bytes) -> list[Path]:
     return list(files)
 
 
+_PLUGINS = {'VST', 'VST3', 'AU', 'JS', 'CLAP'}
+
+
+def _plugin_reference(rest: str, tag: str) -> str:
+    rest = rest.strip()
+    if rest and rest[0] in "\"'`":
+        name, end, _ = rest[1:].partition(rest[0])
+        if not end:
+            raise ValueError('Malformed quoted plugin name')
+        return name or tag
+    return rest.split(maxsplit=1)[0] if rest else tag
+
+
+def _record_reference(rest: str):
+    fields = rest.split()
+    if 1 <= len(fields) <= 2 and all(item in {'Media', '"Media"', '""'} for item in fields):
+        return None
+    if len(fields) == 1:
+        return _file_name(fields[0])
+    return rest.strip() or 'RECORD_PATH'
+
+
+def _inventory(raw: bytes):
+    """Relative SOURCE files, plus external files, plugins and record paths."""
+    stack = []
+    media = []
+    seen = set()
+    external = []
+    reported = set()
+    closed = False
+
+    def add(kind, reference):
+        key = (kind, reference)
+        if key not in reported:
+            reported.add(key)
+            external.append(dict(kind=kind, reference=reference))
+
+    for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        error = f'Invalid RPP chunk at line {number}'
+        if closed or '\0' in line:
+            raise ValueError(error)
+        fields = line.split(maxsplit=1)
+        key = fields[0]
+        rest = fields[1] if len(fields) == 2 else ''
+        if key.startswith('<'):
+            tag = key[1:]
+            if line.endswith('>') or not re.fullmatch(r'[A-Za-z0-9_:.+-]+', tag):
+                raise ValueError(error)
+            if (not stack) != (tag == 'REAPER_PROJECT'):
+                raise ValueError(error)
+            if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
+                raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
+            if tag in _PLUGINS:
+                add('plugin', _plugin_reference(rest, tag))
+            stack.append(tag)
+        elif not stack:
+            raise ValueError(error)
+        elif key.startswith('>'):
+            if line != '>':
+                raise ValueError(error)
+            stack.pop()
+            closed = not stack
+        elif key == 'FILE':
+            if stack[-1] != 'SOURCE' or not rest:
+                raise ValueError(error)
+            name = _file_name(rest)
+            path = _relative_media(name)
+            if path is None:
+                add('file', name)
+            elif path not in seen:
+                seen.add(path)
+                media.append(path)
+        elif key == 'RECORD_PATH':
+            reference = _record_reference(rest)
+            if reference is not None:
+                add('record_path', reference)
+    if not closed:
+        raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
+    return media, external
+
+
 @contextmanager
 def _directory(path: Path, base=None, *, create=False):
     """Pin each ancestor without following links, including during copying."""
@@ -107,29 +202,42 @@ def _write_verified(root, path, source, digest):
         with os.fdopen(os.open(path.name, flags, 0o600, dir_fd=parent), 'wb') as dest:
             shutil.copyfileobj(source, dest)
     with _reader(root, path) as copied:
-        if hashlib.file_digest(copied, 'sha256').digest() != digest:
-            raise OSError(f'Copy verification failed: {path}')
+        matched = hashlib.file_digest(copied, 'sha256').digest() == digest
+    if not matched:
+        with _directory(path.parent, root) as parent:
+            os.unlink(path.name, dir_fd=parent)
+        raise OSError(f'Copy verification failed: {path}')
+
+
+def _saved_target(project_path, output_dir, execute):
+    """Shared path rules for a new directory beside a saved project."""
+    project, out = Path(project_path), Path(output_dir)
+    if project.suffix.lower() != '.rpp' or not out.name:
+        raise ValueError('Expected a saved .rpp and a new output directory')
+    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
+        raise ValueError('No path traversal; execute must be boolean')
+    return project, out
+
+
+def _absent(parent, out):
+    try:
+        os.stat(out.name, dir_fd=parent, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    raise FileExistsError(str(out))
 
 
 def clone_preview(project_path: str, output_dir: str, execute: bool = False) -> dict:
     """Plan a saved .rpp clone. Execute only into a new directory under an existing parent.
 
     Copies relative SOURCE FILE media, not plugin dependencies or unsaved edits.
-    A failed copy may leave a partial directory; never reuses an existing one.
+    A failed checksum removes that file and does not publish the project.
+    Other files from a failed copy may remain; never reuse the directory.
     """
-    project, out = Path(project_path), Path(output_dir)
-    if project.suffix.lower() != '.rpp' or not out.name:
-        raise ValueError('Expected a saved .rpp and a new output directory')
-    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
-        raise ValueError('No path traversal; execute must be boolean')
+    project, out = _saved_target(project_path, output_dir, execute)
     name = Path(project.name)
     with _directory(project.parent) as src, _directory(out.parent) as parent:
-        try:
-            os.stat(out.name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(str(out))
+        _absent(parent, out)
         with _reader(src, name) as saved:
             raw = saved.read()
         media = _media(raw)
@@ -178,20 +286,15 @@ def branch_song(project_path: str, output_dir: str, execute: bool = False,
                 expected_revision: str = '') -> dict:
     """Plan an offline branch of a saved RPP. To copy, repeat with execute=true
     and the plan's parent_revision as expected_revision. No unsaved edits or plugins.
+
+    Distinct relative SOURCE FILE paths are copied once. Projects with no media
+    files are valid and copy no audio. A failed checksum removes that file and
+    does not publish the project. An incomplete folder is never reused.
     """
-    project, out = Path(project_path), Path(output_dir)
-    if project.suffix.lower() != '.rpp' or not out.name:
-        raise ValueError('Expected a saved .rpp and a new output directory')
-    if '..' in project.parts or '..' in out.parts or not isinstance(execute, bool):
-        raise ValueError('No path traversal; execute must be boolean')
+    project, out = _saved_target(project_path, output_dir, execute)
     name = Path(project.name)
     with _directory(project.parent) as src, _directory(out.parent) as parent:
-        try:
-            os.stat(out.name, dir_fd=parent, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise FileExistsError(str(out))
+        _absent(parent, out)
         raw, hashes, revision = _snapshot(src, name)
         media = sorted(set(hashes) - {str(name)})
         if execute:
@@ -211,3 +314,310 @@ def branch_song(project_path: str, output_dir: str, execute: bool = False,
                 _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
     return dict(branch_path=str(out / name), media=media, parent_revision=revision,
                 executed=execute, verified=execute)
+
+
+def _saved_project(project_path):
+    project = Path(project_path)
+    if project.suffix.lower() != '.rpp' or not project.name:
+        raise ValueError('Expected a saved .rpp')
+    if '..' in project.parts:
+        raise ValueError('No path traversal')
+    return project
+
+
+def _read_saved(project):
+    with _directory(project.parent) as src, _reader(src, Path(project.name)) as saved:
+        return saved.read()
+
+
+def _whole_number(token):
+    if not re.fullmatch(r'[+-]?\d+', token):
+        raise ValueError(f'Invalid number: {token}')
+    return int(token)
+
+
+def _tempo_line(rest):
+    tokens = rest.split()
+    if len(tokens) < 3:
+        raise ValueError('Invalid TEMPO')
+    values = []
+    for token in tokens:
+        values.append(_whole_number(token) if re.fullmatch(r'[+-]?\d+', token) else float(token))
+    return values
+
+
+def _marker_line(rest):
+    fields = rest.split(maxsplit=2)
+    if len(fields) < 2:
+        raise ValueError('Invalid MARKER')
+    name = _file_name(fields[2]) if len(fields) == 3 else ''
+    return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name)
+
+
+def _arrangement(raw):
+    """Tempo lines, markers, track names and item placement. Plugins are ignored."""
+    stack, tracks, track_stack = [], [], []
+    item = None
+    sources = []
+    tempo, markers = [], []
+    closed = False
+    for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        error = f'Invalid RPP chunk at line {number}'
+        if closed or '\0' in line:
+            raise ValueError(error)
+        fields = line.split(maxsplit=1)
+        key, rest = fields[0], fields[1] if len(fields) == 2 else ''
+        if key.startswith('<'):
+            tag = key[1:]
+            if line.endswith('>') or not re.fullmatch(r'[A-Za-z0-9_:.+-]+', tag):
+                raise ValueError(error)
+            if (not stack) != (tag == 'REAPER_PROJECT'):
+                raise ValueError(error)
+            if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
+                raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
+            if tag == 'TRACK':
+                track_stack.append(dict(name='', items=[]))
+                tracks.append(track_stack[-1])
+                item, sources = None, []
+            elif tag == 'ITEM':
+                item = dict(position=None, length=None, name='', mute=0, sources=[])
+                track_stack[-1]['items'].append(item)
+                sources = []
+            elif tag == 'SOURCE':
+                sources.append(dict(type=rest.split(maxsplit=1)[0] if rest else '', file=''))
+                if item is not None:
+                    item['sources'].append(sources[-1])
+            stack.append(tag)
+        elif not stack:
+            raise ValueError(error)
+        elif key.startswith('>'):
+            if line != '>':
+                raise ValueError(error)
+            tag = stack.pop()
+            closed = not stack
+            if tag == 'TRACK' and track_stack:
+                track_stack.pop()
+                item, sources = None, []
+            elif tag == 'ITEM':
+                item, sources = None, []
+            elif tag == 'SOURCE' and sources:
+                sources.pop()
+        elif key == 'FILE':
+            if stack[-1] != 'SOURCE' or not rest or not sources or sources[-1]['file']:
+                raise ValueError(error)
+            sources[-1]['file'] = _file_name(rest)
+        elif stack[-1] == 'REAPER_PROJECT' and key == 'TEMPO':
+            tempo.append(_tempo_line(rest))
+        elif stack[-1] == 'REAPER_PROJECT' and key == 'MARKER':
+            markers.append(_marker_line(rest))
+        elif stack[-1] == 'TRACK' and key == 'NAME':
+            track_stack[-1]['name'] = _file_name(rest) if rest else ''
+        elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
+            item['name'] = _file_name(rest) if rest else ''
+        elif item is not None and stack[-1] == 'ITEM' and key in {'POSITION', 'LENGTH'}:
+            if not rest:
+                raise ValueError(error)
+            item[key.lower()] = float(rest.split(maxsplit=1)[0])
+        elif item is not None and stack[-1] == 'ITEM' and key == 'MUTE':
+            if not rest:
+                raise ValueError(error)
+            item['mute'] = _whole_number(rest.split(maxsplit=1)[0])
+    if not closed:
+        raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
+    return dict(tempo=tempo, markers=markers, tracks=tracks)
+
+
+def _replace(path, left, right, diffs):
+    diffs.append(dict(path=path, left=left, right=right))
+
+
+def _diff_entries(path, left, right, diffs, fields):
+    shared = []
+    for index in range(max(len(left), len(right))):
+        here = f'{path}[{index}]'
+        if index >= len(left) or index >= len(right):
+            _replace(here, left[index] if index < len(left) else None,
+                     right[index] if index < len(right) else None, diffs)
+            continue
+        shared.append(index)
+        for field in fields:
+            if left[index][field] != right[index][field]:
+                _replace(f'{here}.{field}', left[index][field], right[index][field], diffs)
+    return shared
+
+
+def _arrangement_diff(left, right):
+    diffs = []
+    if left['tempo'] != right['tempo']:
+        _replace('tempo', left['tempo'], right['tempo'], diffs)
+    _diff_entries('markers', left['markers'], right['markers'], diffs, ('id', 'position', 'name'))
+    for index in _diff_entries('tracks', left['tracks'], right['tracks'], diffs, ('name',)):
+        _diff_entries(f'tracks[{index}].items', left['tracks'][index]['items'],
+                      right['tracks'][index]['items'], diffs,
+                      ('position', 'length', 'name', 'mute', 'sources'))
+    return diffs
+
+
+def compare_versions(left_path: str, right_path: str) -> dict:
+    """Report arrangement differences between two saved .rpp files.
+
+    Reads those files only. Does not render audio, open referenced media,
+    write a directory, or start REAPER. Plugins, MIDI notes, track volume
+    and media bytes are not compared. Tracks and items are matched in file
+    order, not by name or GUID.
+    """
+    left, right = _saved_project(left_path), _saved_project(right_path)
+    differences = _arrangement_diff(_arrangement(_read_saved(left)), _arrangement(_read_saved(right)))
+    return dict(left_path=str(left), right_path=str(right), identical=not differences,
+                differences=differences)
+
+
+def _checkpoint_project(name):
+    if (not isinstance(name, str) or Path(name).name != name or ':' in name
+            or '\\' in name or Path(name).suffix.lower() != '.rpp'):
+        raise ValueError('Invalid checkpoint project')
+    return Path(name)
+
+
+def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:
+    """Plan an offline archive of a saved RPP. External files and plugins are reported only.
+
+    The default dry run creates nothing and does not open absolute or traversing paths.
+    Execute copies relative media into a new directory and writes the project last.
+    A failed checksum removes that file and does not publish the project.
+    """
+    project, out = _saved_target(project_path, output_dir, execute)
+    name = _checkpoint_project(project.name)
+    with _directory(project.parent) as src, _directory(out.parent) as parent:
+        _absent(parent, out)
+        with _reader(src, name) as saved:
+            raw = saved.read()
+        media, external = _inventory(raw)
+        hashes = {str(name): hashlib.sha256(raw).hexdigest()}
+        for path in media:
+            if path == name or path.parts[0].casefold() == 'checkpoint.json':
+                raise ValueError('FILE conflicts with checkpoint metadata or project')
+            with _reader(src, path) as stream:
+                hashes[str(path)] = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if execute:
+            os.mkdir(out.name, 0o700, dir_fd=parent)
+            with _directory(Path(out.name), parent) as root:
+                for path in media:
+                    with _reader(src, path) as stream:
+                        _write_verified(root, path, stream, bytes.fromhex(hashes[str(path)]))
+                receipt = json.dumps(dict(version=1, project=name.name, sha256=hashes,
+                                          external=external), sort_keys=True).encode()
+                _write_verified(root, Path('checkpoint.json'), io.BytesIO(receipt),
+                                hashlib.sha256(receipt).digest())
+                with _reader(src, name) as saved:
+                    if saved.read() != raw:
+                        raise ValueError('Source changed during copy; plan again')
+                for path in media:
+                    with _reader(src, path) as stream:
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[str(path)]:
+                            raise ValueError('Source changed during copy; plan again')
+                _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
+    return dict(archive_path=str(out / name), media=list(map(str, media)),
+                external=external, executed=execute, verified=execute)
+
+
+def _plain_dir(path):
+    folder = Path(path)
+    if not folder.name or '..' in folder.parts:
+        raise ValueError('No path traversal')
+    return folder
+
+
+def _checkpoint_file(name):
+    # Manifest paths are literal: normalizing './~take.wav' drops the './'.
+    if not isinstance(name, str) or not name or name.endswith(('/', '\\')) or ':' in name:
+        raise ValueError('Invalid checkpoint path')
+    path = Path(name.replace('\\', '/'))
+    if path.is_absolute() or '..' in path.parts:
+        raise ValueError('Invalid checkpoint path')
+    return path
+
+
+def _verified_manifest(root):
+    with _reader(root, Path('checkpoint.json')) as stream:
+        try:
+            manifest = json.loads(stream.read().decode('utf-8'))
+        except (UnicodeError, json.JSONDecodeError) as exc:
+            raise ValueError('Invalid checkpoint') from exc
+    project, hashes, external = (manifest.get(key) if isinstance(manifest, dict) else None
+                                 for key in ('project', 'sha256', 'external'))
+    if not isinstance(manifest, dict) or manifest.get('version') != 1 or not isinstance(hashes, dict):
+        raise ValueError('Invalid checkpoint')
+    project_file = _checkpoint_project(project)
+    if project not in hashes or not isinstance(external, list):
+        raise ValueError('Invalid checkpoint')
+    for item in external:
+        if (not isinstance(item, dict) or not isinstance(item.get('kind'), str)
+                or not isinstance(item.get('reference'), str)):
+            raise ValueError('Invalid checkpoint')
+    media = []
+    for name, digest in hashes.items():
+        if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
+            raise ValueError('Invalid checkpoint checksum')
+        with _reader(root, project_file if name == project else _checkpoint_file(name)) as stream:
+            actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+        if actual != digest:
+            raise ValueError('Checkpoint checksum mismatch')
+        if name != project:
+            media.append(name)
+    return project, sorted(media), external, hashes
+
+
+def _require_outside_archive(root, parent):
+    # Walk from the pinned output parent, independent of spelling and cwd.
+    archive = os.fstat(root)
+    fd = os.dup(parent)
+    try:
+        while True:
+            current = os.fstat(fd)
+            if os.path.samestat(current, archive):
+                raise ValueError('Cannot restore inside the archive')
+            ancestor = os.open('..', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = ancestor
+            if os.path.samestat(current, os.fstat(fd)):
+                return
+    finally:
+        os.close(fd)
+
+
+def restore_version(archive_dir: str, output_dir: str, execute: bool = False) -> dict:
+    """Verify a checkpoint and optionally copy it into a new directory.
+
+    The default dry run writes nothing and does not open external dependencies.
+    The archive is not modified. Media is copied before the project. A failed
+    checksum removes that file and does not publish the project. Never reuse
+    an incomplete folder.
+    """
+    archive, out = _plain_dir(archive_dir), _plain_dir(output_dir)
+    if not isinstance(execute, bool):
+        raise ValueError('execute must be boolean')
+    with _directory(archive) as root, _directory(out.parent) as parent:
+        _require_outside_archive(root, parent)
+        _absent(parent, out)
+        project, media, external, hashes = _verified_manifest(root)
+        if execute:
+            os.mkdir(out.name, 0o700, dir_fd=parent)
+            with _directory(Path(out.name), parent) as copied:
+                for name in media:
+                    with _reader(root, Path(name)) as stream:
+                        _write_verified(copied, Path(name), stream, bytes.fromhex(hashes[name]))
+                for name in media:
+                    with _reader(root, Path(name)) as stream:
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[name]:
+                            raise ValueError('Checkpoint changed during copy')
+                with _reader(root, Path(project)) as stream:
+                    raw = stream.read()
+                if hashlib.sha256(raw).hexdigest() != hashes[project]:
+                    raise ValueError('Checkpoint changed during copy')
+                _write_verified(copied, Path(project), io.BytesIO(raw), bytes.fromhex(hashes[project]))
+    return dict(project_path=str(out / project), media=media, external=external,
+                executed=execute, verified=True)
