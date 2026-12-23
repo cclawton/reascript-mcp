@@ -127,17 +127,26 @@ arrangement matches. `differences` lists changes by file order:
 
 - `tempo`: every project-level TEMPO line, including a later metre change
 - `markers[n].id`, `.position` and `.name`
-- `tracks[n].name` and each item's position, length, name, first mute number and sources
+- `tracks[n].name` and each item's position, length, name, first mute number, sources,
+  `ppq`, `notes` and `notes_limit`
 
 A source is its type and the FILE text. Absolute paths and traversal in that text are
 reported and not opened. An added or removed track, marker or item is the whole
 entry, with the other side null. Symlinks and `..` in either project path are rejected.
 An unclosed project is rejected and nothing is written.
 
-Plugins, recording paths, MIDI notes, track mute and volume, marker colours and media
-bytes are not compared. Tempo curves inside TEMPOENVEX are not compared. Tracks are
-not matched by name or GUID, so a reorder looks like changes at each index. This does
-not copy, promote or restore either version.
+Plugins, recording paths, track mute and volume, marker colours and media bytes are
+not compared. Tempo curves inside TEMPOENVEX are not compared. Embedded `SOURCE MIDI`
+notes are compared: pitch, zero-based channel, note-on velocity, and start/end in
+PPQ ticks accumulated from each event delta. A note-on with velocity 0 ends a note,
+as does status `8n` and all-notes-off or all-sound-off on that channel. `notes` is
+null and `notes_limit` names the reason, without a guessed time, when the source
+offset is not zero, playback rate is not 1, including on a later take, the MIDI is an external file, timing is
+not `QN`, events are only in a pool, a sysex (including a selected one) or nested source is present, the
+MIDI is inside a section, two notes overlap on the same key, more than one MIDI source is present, or a note has no note-off. Other MIDI messages are ignored.
+The external file is not opened. Tracks are not matched by name or GUID, so a
+reorder looks like changes at each index. This does not copy, promote or restore
+either version.
 
 ## Restore a checkpoint into a new folder
 

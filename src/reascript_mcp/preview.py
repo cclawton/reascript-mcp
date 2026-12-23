@@ -355,11 +355,80 @@ def _marker_line(rest):
     return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name)
 
 
+def _hex_byte(token):
+    if not re.fullmatch(r'[0-9a-fA-F]{2}', token):
+        raise ValueError('Invalid MIDI byte')
+    return int(token, 16)
+
+
+def _limit_notes(item, reason):
+    item['notes'] = None
+    item['notes_limit'] = reason
+
+
+def _midi_event(item, state, rest):
+    """Accumulate REAPER event deltas. Note-on velocity 0 is a note-off."""
+    if item['notes_limit']:
+        return
+    tokens = rest.split()
+    if len(tokens) != 4 or not re.fullmatch(r'\d+', tokens[0]):
+        _limit_notes(item, 'event')
+        return
+    try:
+        status, data1, data2 = (_hex_byte(token) for token in tokens[1:])
+    except ValueError:
+        _limit_notes(item, 'event')
+        return
+    state['tick'] += int(tokens[0])
+    state['events'] += 1
+    tick = state['tick']
+    kind, channel = status & 0xF0, status & 0x0F
+    active = state['active']
+    key = (channel, data1)
+    if kind == 0x90 and data2:
+        sounding = active.setdefault(key, [])
+        if sounding:
+            _limit_notes(item, 'ambiguous-note')
+            return
+        sounding.append((tick, data2))
+    elif kind in (0x80, 0x90):
+        sounding = active.get(key) or []
+        if not sounding:
+            _limit_notes(item, 'unmatched-note')
+            return
+        start, velocity = sounding.pop(0)
+        item['notes'].append(dict(
+            pitch=data1, channel=channel, velocity=velocity, start=start, end=tick))
+    elif kind == 0xB0 and data1 in (0x78, 0x7B):
+        for (ch, pitch), sounding in list(active.items()):
+            if ch != channel:
+                continue
+            while sounding:
+                start, velocity = sounding.pop(0)
+                item['notes'].append(dict(
+                    pitch=pitch, channel=ch, velocity=velocity, start=start, end=tick))
+
+
+def _close_midi(item, state):
+    if item['notes_limit']:
+        item['notes'] = None
+        return
+    if state['pooled'] and not state['events']:
+        _limit_notes(item, 'pooled')
+    elif any(state['active'].values()):
+        _limit_notes(item, 'unmatched-note')
+    else:
+        item['notes'].sort(key=lambda note: (
+            note['start'], note['end'], note['channel'], note['pitch']))
+
+
 def _arrangement(raw):
     """Tempo lines, markers, track names and item placement. Plugins are ignored."""
     stack, tracks, track_stack = [], [], []
     item = None
     sources = []
+    midi = None
+    midi_seen = 0
     tempo, markers = [], []
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
@@ -382,15 +451,33 @@ def _arrangement(raw):
             if tag == 'TRACK':
                 track_stack.append(dict(name='', items=[]))
                 tracks.append(track_stack[-1])
-                item, sources = None, []
+                item, sources, midi, midi_seen = None, [], None, 0
             elif tag == 'ITEM':
-                item = dict(position=None, length=None, name='', mute=0, sources=[])
+                item = dict(position=None, length=None, name='', mute=0, sources=[],
+                            notes=[], notes_limit=None, ppq=None)
                 track_stack[-1]['items'].append(item)
-                sources = []
+                sources, midi, midi_seen = [], None, 0
             elif tag == 'SOURCE':
-                sources.append(dict(type=rest.split(maxsplit=1)[0] if rest else '', file=''))
+                source_type = rest.split(maxsplit=1)[0] if rest else ''
+                sources.append(dict(type=source_type, file=''))
                 if item is not None:
                     item['sources'].append(sources[-1])
+                if midi is not None and item is not None:
+                    _limit_notes(item, 'nested')
+                    midi = None
+                elif source_type == 'SECTION' and item is not None:
+                    _limit_notes(item, 'section')
+                    midi = None
+                elif source_type == 'MIDI' and item is not None and item['notes_limit'] is None:
+                    midi_seen += 1
+                    if midi_seen > 1 or item['notes'] or item['ppq'] is not None:
+                        _limit_notes(item, 'multiple-sources')
+                    else:
+                        midi = dict(tick=0, active={}, events=0, pooled=False)
+                else:
+                    midi = None
+            elif tag in {'X', 'x'} and midi is not None and item is not None:
+                _limit_notes(item, 'sysex')
             stack.append(tag)
         elif not stack:
             raise ValueError(error)
@@ -401,15 +488,37 @@ def _arrangement(raw):
             closed = not stack
             if tag == 'TRACK' and track_stack:
                 track_stack.pop()
-                item, sources = None, []
+                item, sources, midi, midi_seen = None, [], None, 0
             elif tag == 'ITEM':
-                item, sources = None, []
+                item, sources, midi, midi_seen = None, [], None, 0
             elif tag == 'SOURCE' and sources:
+                if midi is not None and item is not None:
+                    _close_midi(item, midi)
                 sources.pop()
+                midi = None
         elif key == 'FILE':
             if stack[-1] != 'SOURCE' or not rest or not sources or sources[-1]['file']:
                 raise ValueError(error)
             sources[-1]['file'] = _file_name(rest)
+            if midi is not None and item is not None:
+                _limit_notes(item, 'external-file')
+        elif midi is not None and item is not None and stack[-1] == 'SOURCE' and key in {'E', 'e'}:
+            _midi_event(item, midi, rest)
+        elif midi is not None and item is not None and stack[-1] == 'SOURCE' and key == 'HASDATA':
+            tokens = rest.split()
+            if (len(tokens) < 3 or tokens[2] != 'QN' or tokens[0] not in {'0', '1'}
+                    or not re.fullmatch(r'\d+', tokens[1]) or item['ppq'] is not None):
+                _limit_notes(item, 'timing')
+            else:
+                item['ppq'] = int(tokens[1])
+        elif midi is not None and stack[-1] == 'SOURCE' and key == 'POOLEDEVTS':
+            midi['pooled'] = True
+        elif item is not None and stack[-1] in {'ITEM', 'TAKE'} and key == 'SOFFS':
+            if not rest or float(rest.split(maxsplit=1)[0]) != 0:
+                _limit_notes(item, 'offset')
+        elif item is not None and stack[-1] in {'ITEM', 'TAKE'} and key == 'PLAYRATE':
+            if not rest or float(rest.split(maxsplit=1)[0]) != 1:
+                _limit_notes(item, 'rate')
         elif stack[-1] == 'REAPER_PROJECT' and key == 'TEMPO':
             tempo.append(_tempo_line(rest))
         elif stack[-1] == 'REAPER_PROJECT' and key == 'MARKER':
@@ -458,7 +567,7 @@ def _arrangement_diff(left, right):
     for index in _diff_entries('tracks', left['tracks'], right['tracks'], diffs, ('name',)):
         _diff_entries(f'tracks[{index}].items', left['tracks'][index]['items'],
                       right['tracks'][index]['items'], diffs,
-                      ('position', 'length', 'name', 'mute', 'sources'))
+                      ('position', 'length', 'name', 'mute', 'sources', 'notes', 'notes_limit', 'ppq'))
     return diffs
 
 
@@ -466,9 +575,15 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     """Report arrangement differences between two saved .rpp files.
 
     Reads those files only. Does not render audio, open referenced media,
-    write a directory, or start REAPER. Plugins, MIDI notes, track volume
-    and media bytes are not compared. Tracks and items are matched in file
-    order, not by name or GUID.
+    write a directory, or start REAPER. Embedded MIDI notes are compared by
+    pitch, zero-based channel, note-on velocity and start/end ticks. Ticks are
+    accumulated from each event delta. A note-on with velocity 0 ends a note.
+    Non-zero source offset or playback rate on the item or a take, an external MIDI
+    file, sysex (selected or not), a pool with no inline events, a section source,
+    overlapping notes on one key, another MIDI source, or a missing note-off sets
+    notes to null and names the limit. Those timings are not guessed. Other MIDI
+    messages, plugins, track volume and media bytes are not compared. Tracks and
+    items are matched in file order, not by name or GUID.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     differences = _arrangement_diff(_arrangement(_read_saved(left)), _arrangement(_read_saved(right)))
