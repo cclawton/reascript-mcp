@@ -108,8 +108,11 @@ Save first. `checkpoint_song` reads the disk project, not an open tab, and never
 2. Repeat with `execute: true` only after checking that list. The archive keeps the
    original filename, relative media and `checkpoint.json` (hashes plus the same external
    list). `verified` means those checksums matched.
-3. Do not reuse an existing folder. A failed checksum removes that file and does not
-   publish the project. Other files from a failed copy may remain.
+3. Do not reuse an existing folder. Paths that differ only by case or Unicode
+   normalization are rejected and nothing is created. Symlink paths are not
+   followed. A failed copy removes the new directory and does not publish the
+   project. If that removal fails, the error says the incomplete directory
+   remains; do not open or reuse it.
 
 This is not a branch, comparison, promotion or restore. Plugin libraries and files
 outside the project stay where they are.
@@ -146,9 +149,12 @@ Save first. `restore_version` reads a `checkpoint_song` archive, not an open tab
    `verified` means those archive checksums matched.
 2. Repeat with `execute: true` only after that check. The new folder receives the relative media and,
    last, the original project file. The archive, including `checkpoint.json`, is left unchanged.
-3. Do not reuse an existing folder. A failed checksum removes that restored file and does not publish
-   the project. Other files from a failed copy may remain. A missing or tampered archive file creates
-   no folder.
+3. Do not reuse an existing folder, and do not place it inside the archive under
+   another spelling. Paths that differ only by case or Unicode normalization are
+   rejected. Symlinks are not followed. A failed copy removes the new directory
+   and does not publish the project. If that removal fails, the error says the
+   incomplete directory remains; do not open or reuse it. A missing or tampered
+   archive file creates no folder.
 
 This does not compare, promote, or overwrite either the archive or an existing song.
 

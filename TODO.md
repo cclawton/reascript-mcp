@@ -2,6 +2,16 @@
 
 For working commands see [the bridge reference](STUDIO_BRIDGE.md). For setup issues start with [the sample](docs/TRY_IT.md). These are development ideas, not available operations.
 
+## Night shift queue
+
+This queue supersedes promotion until it is complete. Tests use synthetic fixtures only. No REAPER, real songs, or installs.
+
+- [x] Harden `checkpoint_song` and `restore_version`. Reject a restore inside the archive, case and Unicode path aliases, symlink paths, missing media, bad checksums and interrupted copies. Never overwrite an existing folder. A failed copy removes the new directory without following links. Tests: `test_restore_rejects_output_inside_archive`, `test_case_alias_media_creates_nothing`, `test_unicode_alias_media_creates_nothing`, `test_media_aliasing_the_project_name_creates_nothing`, `test_restore_rejects_case_alias_paths`, `test_interrupted_checkpoint_removes_the_new_directory`, `test_interrupted_restore_removes_the_new_directory`, `test_symlink_checkpoint_paths_create_nothing`, `test_missing_media_does_not_create_restore`.
+- [ ] Extend `compare_versions` to embedded MIDI notes: pitch, channel, velocity, start and end. Account for nested event deltas, note-off, offsets and rates. Flag unsupported cases instead of guessing.
+- [ ] Compare track level, mute and FX changes by name, order, bypass or state. Never emit raw plugin data. Test reorder and ambiguous identity.
+- [ ] Add a musician-readable summary with track, section and musical position where reliable. Keep the structured result and report limits.
+- [ ] First offline piano slice: candidate notes or MIDI to editable two-staff MusicXML, validated durations, dry-run and exclusive output. Document local separation, Basic Pitch, optional PDF engraving, open-source options, licensing, dependencies and unverified accuracy. No installs, model downloads or real audio.
+
 ## Song version management
 
 - [x] `branch_song`: copy saved projects with a parent revision and verified relative media.

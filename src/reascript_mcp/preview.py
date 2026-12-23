@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import stat
+import unicodedata
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -482,12 +483,72 @@ def _checkpoint_project(name):
     return Path(name)
 
 
+def _alias_key(name: str):
+    path = Path(name.replace('\\', '/'))
+    return tuple(unicodedata.normalize('NFC', part).casefold() for part in path.parts)
+
+
+def _reject_aliases(names):
+    """Reject spellings that are not identical but match by case or normalization."""
+    seen = {}
+    for name in names:
+        key = _alias_key(name)
+        prior = seen.get(key)
+        if prior is not None and prior != name:
+            raise ValueError(f'Ambiguous path alias: {prior} and {name}')
+        seen.setdefault(key, name)
+
+
+def _clear_directory(fd):
+    """Unlink entries of an fd-pinned directory. Never follow a symlink."""
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    for entry in os.listdir(fd):
+        try:
+            child = os.open(entry, flags, dir_fd=fd)
+        except NotADirectoryError:
+            os.unlink(entry, dir_fd=fd)
+            continue
+        except OSError:
+            os.unlink(entry, dir_fd=fd)
+            continue
+        try:
+            _clear_directory(child)
+        finally:
+            os.close(child)
+        os.rmdir(entry, dir_fd=fd)
+
+
+def _discard_created(parent, name):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open(name, flags, dir_fd=parent)
+    try:
+        _clear_directory(fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent)
+
+
+def _copy_into_new(parent, name, write):
+    """Create a new directory and remove it if write does not finish."""
+    os.mkdir(name, 0o700, dir_fd=parent)
+    try:
+        with _directory(Path(name), parent) as root:
+            write(root)
+    except Exception as original:
+        try:
+            _discard_created(parent, name)
+        except Exception as cleanup:
+            raise OSError(f'Incomplete directory remains: {name}: {cleanup}') from original
+        raise
+
+
 def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:
     """Plan an offline archive of a saved RPP. External files and plugins are reported only.
 
     The default dry run creates nothing and does not open absolute or traversing paths.
+    Paths that differ only by case or Unicode normalization are rejected.
     Execute copies relative media into a new directory and writes the project last.
-    A failed checksum removes that file and does not publish the project.
+    A failed copy removes that directory and does not publish the project.
     """
     project, out = _saved_target(project_path, output_dir, execute)
     name = _checkpoint_project(project.name)
@@ -496,6 +557,7 @@ def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -
         with _reader(src, name) as saved:
             raw = saved.read()
         media, external = _inventory(raw)
+        _reject_aliases([name.name, 'checkpoint.json', *(str(path) for path in media)])
         hashes = {str(name): hashlib.sha256(raw).hexdigest()}
         for path in media:
             if path == name or path.parts[0].casefold() == 'checkpoint.json':
@@ -503,8 +565,7 @@ def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -
             with _reader(src, path) as stream:
                 hashes[str(path)] = hashlib.file_digest(stream, 'sha256').hexdigest()
         if execute:
-            os.mkdir(out.name, 0o700, dir_fd=parent)
-            with _directory(Path(out.name), parent) as root:
+            def publish(root):
                 for path in media:
                     with _reader(src, path) as stream:
                         _write_verified(root, path, stream, bytes.fromhex(hashes[str(path)]))
@@ -520,6 +581,8 @@ def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -
                         if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[str(path)]:
                             raise ValueError('Source changed during copy; plan again')
                 _write_verified(root, name, io.BytesIO(raw), bytes.fromhex(hashes[str(name)]))
+
+            _copy_into_new(parent, out.name, publish)
     return dict(archive_path=str(out / name), media=list(map(str, media)),
                 external=external, executed=execute, verified=execute)
 
@@ -559,6 +622,7 @@ def _verified_manifest(root):
                 or not isinstance(item.get('reference'), str)):
             raise ValueError('Invalid checkpoint')
     media = []
+    _reject_aliases(list(hashes))
     for name, digest in hashes.items():
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise ValueError('Invalid checkpoint checksum')
@@ -593,9 +657,9 @@ def restore_version(archive_dir: str, output_dir: str, execute: bool = False) ->
     """Verify a checkpoint and optionally copy it into a new directory.
 
     The default dry run writes nothing and does not open external dependencies.
-    The archive is not modified. Media is copied before the project. A failed
-    checksum removes that file and does not publish the project. Never reuse
-    an incomplete folder.
+    The archive is not modified. Media is copied before the project. Paths that
+    differ only by case or Unicode normalization are rejected. Symlinks are not
+    followed. A failed copy removes the new directory and does not publish the project.
     """
     archive, out = _plain_dir(archive_dir), _plain_dir(output_dir)
     if not isinstance(execute, bool):
@@ -605,19 +669,22 @@ def restore_version(archive_dir: str, output_dir: str, execute: bool = False) ->
         _absent(parent, out)
         project, media, external, hashes = _verified_manifest(root)
         if execute:
-            os.mkdir(out.name, 0o700, dir_fd=parent)
-            with _directory(Path(out.name), parent) as copied:
-                for name in media:
-                    with _reader(root, Path(name)) as stream:
-                        _write_verified(copied, Path(name), stream, bytes.fromhex(hashes[name]))
-                for name in media:
-                    with _reader(root, Path(name)) as stream:
-                        if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[name]:
+            def publish(copied):
+                for copied_name in media:
+                    with _reader(root, Path(copied_name)) as stream:
+                        _write_verified(copied, Path(copied_name), stream,
+                                        bytes.fromhex(hashes[copied_name]))
+                for copied_name in media:
+                    with _reader(root, Path(copied_name)) as stream:
+                        if hashlib.file_digest(stream, 'sha256').hexdigest() != hashes[copied_name]:
                             raise ValueError('Checkpoint changed during copy')
                 with _reader(root, Path(project)) as stream:
                     raw = stream.read()
                 if hashlib.sha256(raw).hexdigest() != hashes[project]:
                     raise ValueError('Checkpoint changed during copy')
-                _write_verified(copied, Path(project), io.BytesIO(raw), bytes.fromhex(hashes[project]))
+                _write_verified(copied, Path(project), io.BytesIO(raw),
+                                bytes.fromhex(hashes[project]))
+
+            _copy_into_new(parent, out.name, publish)
     return dict(project_path=str(out / project), media=media, external=external,
                 executed=execute, verified=True)
