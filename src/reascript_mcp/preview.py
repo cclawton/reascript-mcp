@@ -92,9 +92,8 @@ def _plugin_reference(rest: str, tag: str) -> str:
         name, end, _ = rest[1:].partition(rest[0])
         if not end:
             raise ValueError('Malformed quoted plugin name')
-        if name:
-            return name
-    return tag
+        return name or tag
+    return rest.split(maxsplit=1)[0] if rest else tag
 
 
 def _record_reference(rest: str):
@@ -476,6 +475,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
                 differences=differences)
 
 
+def _checkpoint_project(name):
+    if (not isinstance(name, str) or Path(name).name != name or ':' in name
+            or '\\' in name or Path(name).suffix.lower() != '.rpp'):
+        raise ValueError('Invalid checkpoint project')
+    return Path(name)
+
+
 def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:
     """Plan an offline archive of a saved RPP. External files and plugins are reported only.
 
@@ -484,7 +490,7 @@ def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -
     A failed checksum removes that file and does not publish the project.
     """
     project, out = _saved_target(project_path, output_dir, execute)
-    name = Path(project.name)
+    name = _checkpoint_project(project.name)
     with _directory(project.parent) as src, _directory(out.parent) as parent:
         _absent(parent, out)
         with _reader(src, name) as saved:
@@ -526,7 +532,8 @@ def _plain_dir(path):
 
 
 def _checkpoint_file(name):
-    if not isinstance(name, str) or not name or name.endswith(('/', '\\')) or ':' in name or name.startswith('~'):
+    # Manifest paths are literal: normalizing './~take.wav' drops the './'.
+    if not isinstance(name, str) or not name or name.endswith(('/', '\\')) or ':' in name:
         raise ValueError('Invalid checkpoint path')
     path = Path(name.replace('\\', '/'))
     if path.is_absolute() or '..' in path.parts:
@@ -544,8 +551,7 @@ def _verified_manifest(root):
                                  for key in ('project', 'sha256', 'external'))
     if not isinstance(manifest, dict) or manifest.get('version') != 1 or not isinstance(hashes, dict):
         raise ValueError('Invalid checkpoint')
-    if not isinstance(project, str) or Path(project).name != project or not project.lower().endswith('.rpp'):
-        raise ValueError('Invalid checkpoint project')
+    project_file = _checkpoint_project(project)
     if project not in hashes or not isinstance(external, list):
         raise ValueError('Invalid checkpoint')
     for item in external:
@@ -556,13 +562,31 @@ def _verified_manifest(root):
     for name, digest in hashes.items():
         if not isinstance(digest, str) or len(digest) != 64 or any(c not in '0123456789abcdef' for c in digest):
             raise ValueError('Invalid checkpoint checksum')
-        with _reader(root, _checkpoint_file(name)) as stream:
+        with _reader(root, project_file if name == project else _checkpoint_file(name)) as stream:
             actual = hashlib.file_digest(stream, 'sha256').hexdigest()
         if actual != digest:
             raise ValueError('Checkpoint checksum mismatch')
         if name != project:
             media.append(name)
     return project, sorted(media), external, hashes
+
+
+def _require_outside_archive(root, parent):
+    # Walk from the pinned output parent, independent of spelling and cwd.
+    archive = os.fstat(root)
+    fd = os.dup(parent)
+    try:
+        while True:
+            current = os.fstat(fd)
+            if os.path.samestat(current, archive):
+                raise ValueError('Cannot restore inside the archive')
+            ancestor = os.open('..', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = ancestor
+            if os.path.samestat(current, os.fstat(fd)):
+                return
+    finally:
+        os.close(fd)
 
 
 def restore_version(archive_dir: str, output_dir: str, execute: bool = False) -> dict:
@@ -577,6 +601,7 @@ def restore_version(archive_dir: str, output_dir: str, execute: bool = False) ->
     if not isinstance(execute, bool):
         raise ValueError('execute must be boolean')
     with _directory(archive) as root, _directory(out.parent) as parent:
+        _require_outside_archive(root, parent)
         _absent(parent, out)
         project, media, external, hashes = _verified_manifest(root)
         if execute:

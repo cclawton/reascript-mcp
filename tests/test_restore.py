@@ -88,6 +88,74 @@ def test_interrupted_restore_does_not_publish_project(tmp_path, monkeypatch):
     assert (archive / src.name).read_bytes().startswith(b'<REAPER_PROJECT')
 
 
+def test_literal_tilde_media_round_trip(tmp_path):
+    src = tmp_path / 'Demo.RPP'
+    src.write_bytes(b'<REAPER_PROJECT 0.1\n<TRACK\n<ITEM\n<SOURCE WAVE\nFILE "./~take.wav"\n>\n>\n>\n>')
+    (tmp_path / '~take.wav').write_bytes(b'first take')
+    archive, dest = tmp_path / 'archive', tmp_path / 'restored'
+    preview.checkpoint_song(str(src), str(archive), True)
+    plan = preview.restore_version(str(archive), str(dest))
+    assert plan['media'] == ['~take.wav']
+    preview.restore_version(str(archive), str(dest), True)
+    assert (dest / '~take.wav').read_bytes() == b'first take'
+    assert (dest / src.name).read_bytes() == src.read_bytes()
+
+
+def test_literal_tilde_project_round_trip(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    src = Path('~Demo.RPP')
+    src.write_bytes(b'<REAPER_PROJECT 0.1\n>')
+    preview.checkpoint_song(str(src), 'archive', True)
+    plan = preview.restore_version('archive', 'restored')
+    assert plan['project_path'] == 'restored/~Demo.RPP'
+    preview.restore_version('archive', 'restored', True)
+    assert (Path('restored') / src).read_bytes() == src.read_bytes()
+
+
+@pytest.mark.parametrize('name', ['bad:name.RPP', r'bad\name.RPP'])
+@pytest.mark.parametrize('execute', [False, True])
+def test_checkpoint_rejects_incompatible_project_name(tmp_path, name, execute):
+    src = tmp_path / name
+    src.write_bytes(b'<REAPER_PROJECT 0.1\n>')
+    archive = tmp_path / 'archive'
+    with pytest.raises(ValueError, match='project'):
+        preview.checkpoint_song(str(src), str(archive), execute)
+    assert not archive.exists()
+
+
+@pytest.mark.parametrize('execute', [False, True])
+@pytest.mark.parametrize('location', ['direct', 'nested', 'relative', 'case'])
+def test_restore_rejects_output_inside_archive(tmp_path, monkeypatch, location, execute):
+    _, _, archive, _ = _archived(tmp_path)
+    parent = archive if location == 'direct' else archive / 'Media'
+    if location == 'relative':
+        monkeypatch.chdir(parent)
+        parent = Path('.')
+    elif location == 'case':
+        parent = tmp_path / 'ARCHIVE' / 'Media'
+        if not parent.exists():
+            pytest.skip('case-sensitive filesystem')
+    dest = parent / 'restored'
+    with pytest.raises(ValueError, match='archive'):
+        preview.restore_version(str(archive), str(dest), execute)
+    assert not dest.exists()
+
+
+def test_unquoted_plugin_identifiers_round_trip(tmp_path):
+    src = tmp_path / 'Demo.RPP'
+    src.write_bytes(
+        b'<REAPER_PROJECT 0.1\n<TRACK\n<FXCHAIN\n'
+        b'<JS utility/volume ""\n>\n<JS utility/phase_adjust ""\n>\n>\n>\n>'
+    )
+    archive = tmp_path / 'archive'
+    saved = preview.checkpoint_song(str(src), str(archive), True)
+    restored = preview.restore_version(str(archive), str(tmp_path / 'restored'), True)
+    assert saved['external'] == restored['external'] == [
+        {'kind': 'plugin', 'reference': 'utility/volume'},
+        {'kind': 'plugin', 'reference': 'utility/phase_adjust'},
+    ]
+
+
 def test_restore_rejects_traversal(tmp_path):
     _src, _media, archive, dest = _archived(tmp_path)
     with pytest.raises(ValueError, match='traversal'):
