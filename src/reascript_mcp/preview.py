@@ -1000,11 +1000,11 @@ def _plain_number(value):
 
 
 def _mix_summary(mix):
-    """Fader, mute, insert bypass, insert state and an added insert have no bar.
+    """Fader, mute, insert bypass, insert state and an added or removed insert have no bar.
 
     One-sided fader or mute values stay in the mix report. A bypass with both
-    sides known, `state_changed`, or an added insert is summarized.
-    The plugin body is not copied. Order, offline and removed inserts stay in `mix`.
+    sides known, `state_changed`, or an added or removed insert is summarized.
+    The plugin body is not copied. Order and offline stay in `mix`.
     """
     lines = []
     for track in mix['tracks']:
@@ -1045,10 +1045,11 @@ def _mix_summary(mix):
                     track=name, fx=plugin_name, change='state', limit='no-position',
                     text=(f"{name}, {plugin_name} state changed; "
                           'this is a track insert, not a bar')))
-            if plugin.get('change') == 'added':
+            change = plugin.get('change')
+            if change in {'added', 'removed'}:
                 lines.append(dict(
-                    track=name, fx=plugin_name, change='added', limit='no-position',
-                    text=(f"{name}, {plugin_name} added; "
+                    track=name, fx=plugin_name, change=change, limit='no-position',
+                    text=(f"{name}, {plugin_name} {change}; "
                           'this is a track insert, not a bar')))
     return lines
 
@@ -1141,9 +1142,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     changed fader or mute names the track and sets `limit` to `no-position`.
     An insert bypass with both sides known names the track and plugin and sets
     `limit` to `no-position`. `state_changed` uses the same limit and the word
-    state, not the plugin body. An added insert is named the same way. FX order,
-    offline, removed inserts, the added or removed item itself, item length and
-    tempo envelopes are not summarized.
+    state, not the plugin body. An added or removed insert is named the same way.
+    FX order, offline, the added or removed item itself, item length and tempo
+    envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
