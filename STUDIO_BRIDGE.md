@@ -194,10 +194,11 @@ or longer than one line, and a shared bpm that is not finite, set `limit` to
 not rounded. If no single marker covers the position, `limit` is `section`. A
 same-named pair is not called a move when the item count differs: `limit` is
 `item-count` and no bar is stated. The added or removed item itself is not
-described. A fader, mute or insert bypass names the track and sets `limit` to
-`no-position`, because it is not a place in the song. An insert bypass also
-names the plugin. Offline and a state change say only what changed. The body
-is not copied. An added or removed insert is named and is not given a bar.
+described. A fader, mute, whole-chain bypass or insert bypass names the track
+and sets `limit` to `no-position`, because it is not a place in the song. An
+insert bypass also names the plugin. Offline and a state change say only what
+changed. The body is not copied. An added or removed insert is named and is
+not given a bar.
 A chain reorder gives both zero-based slots and is not a bar. Item length and
 tempo envelopes are not in `summary`.
 

@@ -909,3 +909,26 @@ def test_summary_names_an_insert_reorder_without_a_bar(tmp_path):
     dumped = json.dumps(result['summary'])
     assert 'EQSTATE' not in dumped and 'COMPSTATE' not in dumped and 'plug.dylib' not in dumped
     assert 'beat' not in dumped
+
+
+def test_summary_names_whole_chain_bypass_without_a_bar(tmp_path):
+    secret = 'SECRETPLUGINSTATE'
+    body = (
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nFX {flag}\n<FXCHAIN\n'
+        'BYPASS 0 0 0\n<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\n'
+        f'{secret}\n>\n>\n>\n>'
+    )
+    left, right = _pair(tmp_path, body.format(flag=1), body.format(flag=0))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix']['identical'] is False
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'fx-bypass',
+        'limit': 'no-position',
+        'text': 'Guitar whole-chain bypass off to on; this is not a bar',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert secret not in dumped and 'reaeq.dylib' not in dumped
+    assert 'beat' not in result['summary'][0]['text']

@@ -1000,12 +1000,12 @@ def _plain_number(value):
 
 
 def _mix_summary(mix):
-    """Fader, mute, insert bypass, offline, order, state and an added or removed insert have no bar.
+    """Fader, mute, whole-chain bypass, insert bypass, offline, order, state and an added or removed insert have no bar.
 
-    One-sided fader or mute values stay in the mix report. A bypass with both
-    sides known, `state_changed`, offline, a chain reorder, or an added or removed
-    insert is summarized. The plugin body is not copied. A one-sided chain slot
-    is not called a reorder.
+    One-sided fader or mute values stay in the mix report. Whole-chain bypass,
+    an insert bypass with both sides known, `state_changed`, offline, a chain
+    reorder, or an added or removed insert is summarized. The plugin body is
+    not copied. A one-sided chain slot is not called a reorder.
     """
     lines = []
     for track in mix['tracks']:
@@ -1026,6 +1026,14 @@ def _mix_summary(mix):
                     track=name, change='mute', limit='no-position',
                     text=(f"{name} mute {_plain_number(mute['left'])} to "
                           f"{_plain_number(mute['right'])}; this is the track mute, not a bar")))
+        chain = track.get('fx_bypass')
+        if (isinstance(chain, dict) and isinstance(chain.get('left'), bool)
+                and isinstance(chain.get('right'), bool) and chain['left'] != chain['right']):
+            lines.append(dict(
+                track=name, change='fx-bypass', limit='no-position',
+                text=(f"{name} whole-chain bypass "
+                      f"{'on' if chain['left'] else 'off'} to "
+                      f"{'on' if chain['right'] else 'off'}; this is not a bar")))
         for plugin in track.get('fx') or []:
             plugin_name = plugin.get('name') or ''
             if not plugin_name:
@@ -1161,8 +1169,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     finite, sets `limit` to `tempo-map`. An off-beat position sets `off-grid`,
     and no single marker sets `section`. Those cases do not invent a bar. A
     changed fader or mute names the track and sets `limit` to `no-position`.
-    An insert bypass with both sides known names the track and plugin and sets
-    `limit` to `no-position`. Offline uses that same limit and does not give a bar.
+    Whole-chain bypass does the same and does not name a bar. An insert bypass
+    with both sides known names the track and plugin and sets `limit` to
+    `no-position`. Offline uses that same limit and does not give a bar.
     A chain reorder names both zero-based slots and is not a bar. `state_changed`
     uses the same limit and the word state, not the plugin body. An added or
     removed insert is named the same way. The added or removed item itself,
