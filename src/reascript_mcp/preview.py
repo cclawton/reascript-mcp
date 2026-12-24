@@ -1000,11 +1000,11 @@ def _plain_number(value):
 
 
 def _mix_summary(mix):
-    """Fader, mute, insert bypass, insert state and an added or removed insert have no bar.
+    """Fader, mute, insert bypass, offline, state and an added or removed insert have no bar.
 
     One-sided fader or mute values stay in the mix report. A bypass with both
-    sides known, `state_changed`, or an added or removed insert is summarized.
-    The plugin body is not copied. Order and offline stay in `mix`.
+    sides known, `state_changed`, offline, or an added or removed insert is summarized.
+    The plugin body is not copied. Order stays in `mix`.
     """
     lines = []
     for track in mix['tracks']:
@@ -1039,6 +1039,17 @@ def _mix_summary(mix):
                     text=(f"{name}, {plugin_name} bypass "
                           f"{'on' if bypass['left'] else 'off'} to "
                           f"{'on' if bypass['right'] else 'off'}; "
+                          'this is a track insert, not a bar')))
+            offline = plugin.get('offline')
+            if (isinstance(offline, dict)
+                    and None not in (offline.get('left'), offline.get('right'))
+                    and offline['left'] != offline['right']
+                    and isinstance(offline['left'], bool) and isinstance(offline['right'], bool)):
+                lines.append(dict(
+                    track=name, fx=plugin_name, change='offline', limit='no-position',
+                    text=(f"{name}, {plugin_name} offline "
+                          f"{'on' if offline['left'] else 'off'} to "
+                          f"{'on' if offline['right'] else 'off'}; "
                           'this is a track insert, not a bar')))
             if plugin.get('state_changed') is True:
                 lines.append(dict(
@@ -1141,10 +1152,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     and no single marker sets `section`. Those cases do not invent a bar. A
     changed fader or mute names the track and sets `limit` to `no-position`.
     An insert bypass with both sides known names the track and plugin and sets
-    `limit` to `no-position`. `state_changed` uses the same limit and the word
-    state, not the plugin body. An added or removed insert is named the same way.
-    FX order, offline, the added or removed item itself, item length and tempo
-    envelopes are not summarized.
+    `limit` to `no-position`. Offline uses that same limit and does not give a bar.
+    `state_changed` uses the same limit and the word state, not the plugin body.
+    An added or removed insert is named the same way. FX order, the added or
+    removed item itself, item length and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

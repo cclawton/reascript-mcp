@@ -854,3 +854,26 @@ def test_summary_names_a_removed_insert_without_its_body(tmp_path):
     dumped = json.dumps(result['summary'])
     assert 'COMPSTATE' not in dumped and 'EQSTATE' not in dumped and 'plug.dylib' not in dumped
     assert 'beat' not in result['summary'][0]['text']
+
+
+def test_summary_names_an_insert_offline_change_without_a_bar(tmp_path):
+    body = (
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n<FXCHAIN\n'
+        'BYPASS 0 {flag} 0\n<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\n'
+        'SAMESTATE\n>\n>\n>\n>'
+    )
+    left, right = _pair(tmp_path, body.format(flag=0), body.format(flag=1))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix']['identical'] is False
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'fx': 'VST: ReaEQ (Cockos)',
+        'change': 'offline',
+        'limit': 'no-position',
+        'text': 'Guitar, VST: ReaEQ (Cockos) offline off to on; this is a track insert, not a bar',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert 'SAMESTATE' not in dumped and 'reaeq.dylib' not in dumped
+    assert 'beat' not in result['summary'][0]['text']
