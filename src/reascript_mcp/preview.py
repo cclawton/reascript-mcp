@@ -1000,10 +1000,11 @@ def _plain_number(value):
 
 
 def _mix_summary(mix):
-    """Fader, mute and insert bypass have no bar. One-sided values stay in the mix report.
+    """Fader, mute, insert bypass and insert state have no bar. One-sided values stay in the mix report.
 
-    Only a bypass with both sides known is summarized. Order, offline, state and
-    added or removed inserts stay in `mix` and are not copied here.
+    Only a bypass with both sides known, or `state_changed`, is summarized.
+    The plugin body is not copied. Order, offline and added or removed inserts
+    stay in `mix`.
     """
     lines = []
     for track in mix['tracks']:
@@ -1025,19 +1026,25 @@ def _mix_summary(mix):
                     text=(f"{name} mute {_plain_number(mute['left'])} to "
                           f"{_plain_number(mute['right'])}; this is the track mute, not a bar")))
         for plugin in track.get('fx') or []:
-            bypass = plugin.get('bypass')
             plugin_name = plugin.get('name') or ''
-            if (not plugin_name or not isinstance(bypass, dict)
-                    or None in (bypass.get('left'), bypass.get('right'))
-                    or bypass['left'] == bypass['right']
-                    or not isinstance(bypass['left'], bool) or not isinstance(bypass['right'], bool)):
+            if not plugin_name:
                 continue
-            lines.append(dict(
-                track=name, fx=plugin_name, change='bypass', limit='no-position',
-                text=(f"{name}, {plugin_name} bypass "
-                      f"{'on' if bypass['left'] else 'off'} to "
-                      f"{'on' if bypass['right'] else 'off'}; "
-                      'this is a track insert, not a bar')))
+            bypass = plugin.get('bypass')
+            if (isinstance(bypass, dict)
+                    and None not in (bypass.get('left'), bypass.get('right'))
+                    and bypass['left'] != bypass['right']
+                    and isinstance(bypass['left'], bool) and isinstance(bypass['right'], bool)):
+                lines.append(dict(
+                    track=name, fx=plugin_name, change='bypass', limit='no-position',
+                    text=(f"{name}, {plugin_name} bypass "
+                          f"{'on' if bypass['left'] else 'off'} to "
+                          f"{'on' if bypass['right'] else 'off'}; "
+                          'this is a track insert, not a bar')))
+            if plugin.get('state_changed') is True:
+                lines.append(dict(
+                    track=name, fx=plugin_name, change='state', limit='no-position',
+                    text=(f"{name}, {plugin_name} state changed; "
+                          'this is a track insert, not a bar')))
     return lines
 
 
@@ -1128,9 +1135,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     and no single marker sets `section`. Those cases do not invent a bar. A
     changed fader or mute names the track and sets `limit` to `no-position`.
     An insert bypass with both sides known names the track and plugin and sets
-    `limit` to `no-position`. Plugin bodies are not copied into `summary`.
-    FX order, offline, state, added or removed inserts, the added or removed
-    item itself, item length and tempo envelopes are not summarized.
+    `limit` to `no-position`. `state_changed` uses the same limit and the word
+    state, not the plugin body. FX order, offline, added or removed inserts, the
+    added or removed item itself, item length and tempo envelopes are not
+    summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

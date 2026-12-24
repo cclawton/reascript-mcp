@@ -786,3 +786,27 @@ def test_summary_names_an_insert_bypass_without_a_bar(tmp_path):
     assert secret not in json.dumps(result['summary'])
     assert 'beat' not in result['summary'][0]['text']
     assert 'reaeq.dylib' not in json.dumps(result['summary'])
+
+
+def test_summary_names_an_insert_state_change_without_its_body(tmp_path):
+    secret = 'SECRETPLUGINSTATE'
+    body = (
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n<FXCHAIN\n'
+        'BYPASS 0 0 0\n<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\n'
+        '{state}\n>\n>\n>\n>'
+    )
+    left, right = _pair(tmp_path, body.format(state=secret), body.format(state='OTHERSTATE'))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix']['identical'] is False
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'fx': 'VST: ReaEQ (Cockos)',
+        'change': 'state',
+        'limit': 'no-position',
+        'text': 'Guitar, VST: ReaEQ (Cockos) state changed; this is a track insert, not a bar',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert secret not in dumped and 'OTHERSTATE' not in dumped and 'reaeq.dylib' not in dumped
+    assert 'beat' not in result['summary'][0]['text']

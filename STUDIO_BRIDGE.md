@@ -196,8 +196,9 @@ same-named pair is not called a move when the item count differs: `limit` is
 `item-count` and no bar is stated. The added or removed item itself is not
 described. A fader, mute or insert bypass names the track and sets `limit` to
 `no-position`, because it is not a place in the song. An insert bypass also
-names the plugin. Its body is not copied. FX order, offline, state, added or
-removed inserts, item length and tempo envelopes are not in `summary`.
+names the plugin. A state change says only that the state changed. The body
+is not copied. FX order, offline, added or removed inserts, item length and
+tempo envelopes are not in `summary`.
 
 ## Restore a checkpoint into a new folder
 
