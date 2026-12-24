@@ -190,11 +190,13 @@ only when both files share one `TEMPO` line whose third field is `4`, both
 positions land on a beat, and the same single named marker covers each position.
 Bar 1 beat 1 is the start. A tempo map that is missing, different on each side,
 or longer than one line, and a shared bpm that is not finite, set `limit` to
-`tempo-map` and state no bar. A position
-between beats sets `off-grid` and is not rounded. If no single marker covers the
-position, `limit` is `section`. A fader or mute change names the track and sets
-`limit` to `no-position`, because it is not a place in the song. FX changes,
-added or removed items, item length and tempo envelopes are not in `summary`.
+`tempo-map` and state no bar. A position between beats sets `off-grid` and is
+not rounded. If no single marker covers the position, `limit` is `section`. A
+same-named pair is not called a move when the item count differs: `limit` is
+`item-count` and no bar is stated. The added or removed item itself is not
+described. A fader or mute change names the track and sets `limit` to
+`no-position`, because it is not a place in the song. FX changes, item length
+and tempo envelopes are not in `summary`.
 
 ## Restore a checkpoint into a new folder
 

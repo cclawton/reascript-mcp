@@ -735,3 +735,30 @@ def test_summary_does_not_guess_a_bar_for_an_infinite_tempo(tmp_path):
         'text': 'Guitar, riff moves; musical position was not calculated',
     }]
     assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_narrate_an_inserted_item_as_a_move(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 2\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert any(item['path'] == 'tracks[0].items[0].position' for item in result['differences'])
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'item-count',
+        'text': 'Guitar, riff; an item was added or removed, so this was not called a move',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+    assert 'moves' not in result['summary'][0]['text']

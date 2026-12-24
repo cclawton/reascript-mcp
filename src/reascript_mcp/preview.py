@@ -1024,7 +1024,10 @@ def _mix_summary(mix):
 
 
 def _musician_summary(left, right, mix):
-    """Item moves. A bar is stated only for one shared x/4 metre; other maps are named, not guessed."""
+    """Item moves. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
+
+    File order is not item identity. A different item count is `item-count`, not a move.
+    """
     metre = _quarter_metre(left['tempo']) if left['tempo'] == right['tempo'] else None
     lines = []
     for ltrack, rtrack in zip(left['tracks'], right['tracks']):
@@ -1034,6 +1037,13 @@ def _musician_summary(left, right, mix):
             if litem['position'] == ritem['position'] or litem['name'] != ritem['name'] or not litem['name']:
                 continue
             entry = dict(track=ltrack['name'], item=litem['name'], change='position')
+            if len(ltrack['items']) != len(rtrack['items']):
+                entry['limit'] = 'item-count'
+                entry['text'] = (
+                    f"{ltrack['name']}, {litem['name']}; an item was added or removed, "
+                    'so this was not called a move')
+                lines.append(entry)
+                continue
             placed = None
             if metre is not None:
                 bpm, beats_per_bar = metre
@@ -1093,12 +1103,14 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     `summary` does not replace `differences` or `mix`. An item move names the
     track, item, section, bar and beat only when both projects share one TEMPO
     line (bpm, beats per bar, denominator 4), both positions land on a beat, and
-    one named marker covers each position. A different tempo map, or a shared
-    bpm that is not finite, sets `limit` to `tempo-map`. An off-beat position
-    sets `off-grid`, and no single marker sets `section`. Those cases do not
-    invent a bar. A changed fader or mute names the track and sets `limit` to
-    `no-position`. FX, added or removed items, item length and tempo envelopes
-    are not summarized.
+    one named marker covers each position. That pairing is file order. When the
+    item count differs, `limit` is `item-count` and the change is not called a
+    move or given a bar. A different tempo map, or a shared bpm that is not
+    finite, sets `limit` to `tempo-map`. An off-beat position sets `off-grid`,
+    and no single marker sets `section`. Those cases do not invent a bar. A
+    changed fader or mute names the track and sets `limit` to `no-position`.
+    FX, the added or removed item itself, item length and tempo envelopes are
+    not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
