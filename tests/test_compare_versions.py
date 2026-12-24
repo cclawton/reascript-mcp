@@ -165,6 +165,7 @@ def test_identical_projects_report_no_differences_and_write_nothing(tmp_path):
     result = preview.compare_versions(str(left), str(right))
     assert result['identical'] is True
     assert result['differences'] == []
+    assert result['summary'] == []
     assert result['left_path'] == str(left) and result['right_path'] == str(right)
     assert sorted(path.name for path in tmp_path.iterdir()) == before
     assert left.read_bytes() == right.read_bytes()
@@ -614,3 +615,106 @@ def test_compare_tool_through_mcp(tmp_path):
         assert result['differences'][0]['path'] == 'tempo'
 
     asyncio.run(exercise())
+
+
+def test_summary_places_an_item_on_a_shared_bar(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 7 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 3.5\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 7 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 3.5\nLENGTH 3.5\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['differences']
+    assert 'mix' in result
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'section': 'Intro',
+        'change': 'position',
+        'left': {'bar': 1, 'beat': 1},
+        'right': {'bar': 2, 'beat': 1},
+        'text': 'Guitar, riff, Intro: bar 1 beat 1 moves to bar 2 beat 1',
+    }]
+
+
+def test_summary_does_not_guess_a_bar_when_the_tempo_map_changes(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 7 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 0\nLENGTH 3.5\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 90 4 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 3.5\nLENGTH 3.5\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['differences']
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'tempo-map',
+        'text': 'Guitar, riff moves; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_round_an_off_grid_position(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 0.25\nLENGTH 1\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'off-grid',
+        'text': 'Guitar, riff moves; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_names_a_missing_section(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 2\nLENGTH 1\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'section',
+        'text': 'Guitar, riff moves; no single section marker covers the position',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_invent_a_bar_for_a_fader(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 7 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\nMUTESOLO 0 0 0\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 7 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\nVOLPAN 0.5 0 -1 -1 1\nMUTESOLO 1 0 0\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix']['identical'] is False
+    assert result['summary'] == [
+        {
+            'track': 'Guitar',
+            'change': 'level',
+            'limit': 'no-position',
+            'text': 'Guitar level 1 to 0.5; this is the track fader, not a bar',
+        },
+        {
+            'track': 'Guitar',
+            'change': 'mute',
+            'limit': 'no-position',
+            'text': 'Guitar mute 0 to 1; this is the track mute, not a bar',
+        },
+    ]

@@ -184,6 +184,17 @@ side is `added` or `removed`; a rename without a GUID is not treated as the
 same track. Input FX, take FX and item FX are not compared. An unreadable
 level, mute or bypass sets a limit instead of a guessed value.
 
+`summary` is a separate list of short sentences. It does not remove `differences`
+or `mix`. An item that moves is given a track, item name, section, bar and beat
+only when both files share one `TEMPO` line whose third field is `4`, both
+positions land on a beat, and the same single named marker covers each position.
+Bar 1 beat 1 is the start. A tempo map that is missing, different on each side,
+or longer than one line sets `limit` to `tempo-map` and states no bar. A position
+between beats sets `off-grid` and is not rounded. If no single marker covers the
+position, `limit` is `section`. A fader or mute change names the track and sets
+`limit` to `no-position`, because it is not a place in the song. FX changes,
+added or removed items, item length and tempo envelopes are not in `summary`.
+
 ## Restore a checkpoint into a new folder
 
 Save first. `restore_version` reads a `checkpoint_song` archive, not an open tab, and never opens REAPER.

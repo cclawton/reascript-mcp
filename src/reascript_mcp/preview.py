@@ -956,6 +956,115 @@ def _mix_diff(left, right):
     return dict(identical=not changes, tracks=changes)
 
 
+def _quarter_metre(tempo):
+    """One shared x/4 tempo with no extra map fields. Anything else is not a bar."""
+    if len(tempo) != 1 or len(tempo[0]) != 3:
+        return None
+    bpm, beats, denom = tempo[0]
+    if (denom != 4 or isinstance(beats, bool) or not isinstance(beats, int) or beats <= 0
+            or isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or bpm <= 0):
+        return None
+    return float(bpm), beats
+
+
+def _on_bar(seconds, bpm, beats_per_bar):
+    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0:
+        return None
+    beats = seconds / (60.0 / bpm)
+    nearest = round(beats)
+    if abs(beats - nearest) > 1e-6:
+        return None
+    nearest = int(nearest)
+    return dict(bar=nearest // beats_per_bar + 1, beat=nearest % beats_per_bar + 1)
+
+
+def _section_at(markers, seconds):
+    eligible = [marker for marker in markers if marker['position'] <= seconds]
+    if not eligible:
+        return None
+    at = max(marker['position'] for marker in eligible)
+    names = {marker['name'] for marker in eligible if marker['position'] == at}
+    if len(names) != 1 or '' in names:
+        return None
+    return names.pop()
+
+
+def _place_text(place):
+    return f"bar {place['bar']} beat {place['beat']}"
+
+
+def _plain_number(value):
+    return format(value, 'g')
+
+
+def _mix_summary(mix):
+    """Fader and mute have no bar. One-sided values are left in the structured mix report."""
+    lines = []
+    for track in mix['tracks']:
+        name = track.get('name') or ''
+        if not name:
+            continue
+        level = track.get('level')
+        if isinstance(level, dict) and None not in (level.get('left'), level.get('right')):
+            if level['left'] != level['right']:
+                lines.append(dict(
+                    track=name, change='level', limit='no-position',
+                    text=(f"{name} level {_plain_number(level['left'])} to "
+                          f"{_plain_number(level['right'])}; this is the track fader, not a bar")))
+        mute = track.get('mute')
+        if isinstance(mute, dict) and None not in (mute.get('left'), mute.get('right')):
+            if mute['left'] != mute['right']:
+                lines.append(dict(
+                    track=name, change='mute', limit='no-position',
+                    text=(f"{name} mute {_plain_number(mute['left'])} to "
+                          f"{_plain_number(mute['right'])}; this is the track mute, not a bar")))
+    return lines
+
+
+def _musician_summary(left, right, mix):
+    """Item moves. A bar is stated only for one shared x/4 metre; other maps are named, not guessed."""
+    metre = _quarter_metre(left['tempo']) if left['tempo'] == right['tempo'] else None
+    lines = []
+    for ltrack, rtrack in zip(left['tracks'], right['tracks']):
+        if ltrack['name'] != rtrack['name'] or not ltrack['name']:
+            continue
+        for litem, ritem in zip(ltrack['items'], rtrack['items']):
+            if litem['position'] == ritem['position'] or litem['name'] != ritem['name'] or not litem['name']:
+                continue
+            entry = dict(track=ltrack['name'], item=litem['name'], change='position')
+            placed = None
+            if metre is not None:
+                bpm, beats_per_bar = metre
+                left_at = _on_bar(litem['position'], bpm, beats_per_bar)
+                right_at = _on_bar(ritem['position'], bpm, beats_per_bar)
+                section = _section_at(left['markers'], litem['position'])
+                if (left_at is not None and right_at is not None and section
+                        and section == _section_at(right['markers'], ritem['position'])):
+                    placed = section, left_at, right_at
+            if placed is None and metre is None:
+                entry['limit'] = 'tempo-map'
+                entry['text'] = f"{ltrack['name']}, {litem['name']} moves; musical position was not calculated"
+                lines.append(entry)
+            elif placed is None:
+                entry['limit'] = 'off-grid' if left_at is None or right_at is None else 'section'
+                if entry['limit'] == 'section':
+                    entry['text'] = (
+                        f"{ltrack['name']}, {litem['name']} moves; "
+                        'no single section marker covers the position')
+                else:
+                    entry['text'] = f"{ltrack['name']}, {litem['name']} moves; musical position was not calculated"
+                lines.append(entry)
+            else:
+                section, left_at, right_at = placed
+                entry.update(
+                    section=section, left=left_at, right=right_at,
+                    text=(f"{ltrack['name']}, {litem['name']}, {section}: "
+                          f"{_place_text(left_at)} moves to {_place_text(right_at)}"))
+                lines.append(entry)
+    lines.extend(_mix_summary(mix))
+    return lines
+
+
 def compare_versions(left_path: str, right_path: str) -> dict:
     """Report arrangement differences between two saved .rpp files.
 
@@ -979,13 +1088,23 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     not paired. A track or plugin present on only one side is added or removed.
     A missing VOLPAN is unity, a missing MUTESOLO is unmuted, and
     a missing BYPASS or FX flag is not bypassed. Pan and solo are not compared.
+    `summary` does not replace `differences` or `mix`. An item move names the
+    track, item, section, bar and beat only when both projects share one TEMPO
+    line (bpm, beats per bar, denominator 4), both positions land on a beat, and
+    one named marker covers each position. A different tempo map sets `limit`
+    to `tempo-map`, an off-beat position sets `off-grid`, and no single marker
+    sets `section`. Those cases do not invent a bar. A changed fader or mute
+    names the track and sets `limit` to `no-position`. FX, added or removed
+    items, item length and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
-    differences = _arrangement_diff(_arrangement(left_raw), _arrangement(right_raw))
+    left_arr, right_arr = _arrangement(left_raw), _arrangement(right_raw)
+    differences = _arrangement_diff(left_arr, right_arr)
     mix = _mix_diff(_track_mix(left_raw), _track_mix(right_raw))
     return dict(left_path=str(left), right_path=str(right), identical=not differences,
-                differences=differences, mix=mix)
+                differences=differences, mix=mix,
+                summary=_musician_summary(left_arr, right_arr, mix))
 
 
 def _checkpoint_project(name):
