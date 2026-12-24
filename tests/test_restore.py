@@ -86,7 +86,8 @@ def test_restore_rejects_case_alias_paths(tmp_path):
     assert (archive / 'Media' / 'one.wav').read_bytes() == b'first take'
 
 
-def test_interrupted_restore_removes_the_new_directory(tmp_path, monkeypatch):
+@pytest.mark.parametrize('foreign_link', [False, True])
+def test_interrupted_restore_removes_only_created_entries(tmp_path, monkeypatch, foreign_link):
     import os
     import shutil
     src, _media, archive, dest = _archived(tmp_path)
@@ -98,7 +99,7 @@ def test_interrupted_restore_removes_the_new_directory(tmp_path, monkeypatch):
 
     def plant(root, path, source, digest):
         real(root, path, source, digest)
-        if path.name == 'one.wav':
+        if foreign_link and path.name == 'one.wav':
             os.symlink(keep, 'trapdir', dir_fd=root)
 
     def corrupt(source, target):
@@ -107,9 +108,13 @@ def test_interrupted_restore_removes_the_new_directory(tmp_path, monkeypatch):
 
     monkeypatch.setattr(preview, '_write_verified', plant)
     monkeypatch.setattr(shutil, 'copyfileobj', corrupt)
-    with pytest.raises(OSError, match='verification'):
+    with pytest.raises(OSError, match='Incomplete directory' if foreign_link else 'verification'):
         preview.restore_version(str(archive), str(dest), True)
-    assert not dest.exists()
+    if foreign_link:
+        assert list(dest.iterdir()) == [dest / 'trapdir']
+        assert (dest / 'trapdir').is_symlink()
+    else:
+        assert not dest.exists()
     assert secret.read_bytes() == b'keep'
     assert (archive / src.name).read_bytes().startswith(b'<REAPER_PROJECT')
     assert (archive / 'Media' / 'one.wav').read_bytes() == b'first take'

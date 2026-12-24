@@ -171,6 +171,26 @@ def test_failed_checkpoint_verification_does_not_publish_project(tmp_path, monke
     assert not (out / src.name).exists()
 
 
+@pytest.mark.parametrize('swap', ['archive', 'Media', 'one.wav', 'extra'])
+def test_checkpoint_cleanup_preserves_foreign_entries(tmp_path, monkeypatch, swap):
+    src, _, out = _song(tmp_path)
+
+    def interrupt(source, dest):
+        dest.write(source.read())
+        if swap != 'extra':
+            target = {'archive': out, 'Media': out / 'Media',
+                      'one.wav': out / 'Media/one.wav'}[swap]
+            target.rename(tmp_path / 'moved')
+        (out / 'Media').mkdir(parents=True, exist_ok=True)
+        (out / 'Media/one.wav' if swap != 'extra' else out / 'extra').write_bytes(b'keep')
+        raise OSError('interrupted')
+
+    monkeypatch.setattr(shutil, 'copyfileobj', interrupt)
+    with pytest.raises(OSError):
+        preview.checkpoint_song(str(src), str(out), True)
+    assert (out / ('extra' if swap == 'extra' else 'Media/one.wav')).read_bytes() == b'keep'
+
+
 def test_interrupted_checkpoint_removes_the_new_directory(tmp_path, monkeypatch):
     src, media, out = _song(tmp_path)
     sibling = tmp_path / 'keep.txt'

@@ -46,6 +46,14 @@ def _midi_item(extra='', events='E 0 90 3c 60\nE 480 80 3c 00\n'):
     )
 
 
+def test_short_channel_events_preserve_deltas(tmp_path):
+    body = _midi_item(events='E 10 c3 04\nE 5 90 3c 60\ne 20 df 1f\nE 7 80 3c 00\n')
+    result = preview.compare_versions(*map(str, _pair(tmp_path, _midi_item(), body)))
+    found = {item['path']: item['right'] for item in result['differences']}
+    assert found['tracks[0].items[0].notes'] == [
+        dict(start=15, end=42, pitch=60, velocity=96, channel=0)]
+
+
 def test_note_off_velocity_zero_and_channel_are_read(tmp_path):
     left, right = _pair(
         tmp_path,
@@ -60,6 +68,27 @@ def test_note_off_velocity_zero_and_channel_are_read(tmp_path):
     assert found['tracks[0].items[0].notes']['right'] == [
         {'pitch': 60, 'channel': 15, 'velocity': 64, 'start': 0, 'end': 30}
     ]
+
+
+@pytest.mark.parametrize('header', ['', 'HASDATA 1 0 QN', 'HASDATA 1 -1 QN', 'HASDATA 1 QN'])
+def test_notes_require_positive_qn_ppq(tmp_path, header):
+    body = _midi_item().replace('HASDATA 1 960 QN', header)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, _midi_item(), body)))
+    found = {item['path']: item['right'] for item in result['differences']}
+    assert found['tracks[0].items[0].notes'] is None
+    assert found['tracks[0].items[0].notes_limit'] == 'timing'
+    assert found['tracks[0].items[0].ppq'] is None
+
+
+@pytest.mark.parametrize('edit', ['SOFFS 1', 'PLAYRATE 2', 'SECTION'])
+def test_wave_items_have_no_midi_limits(tmp_path, edit):
+    wave = '<SOURCE WAVE\nFILE "riff.wav"\n>'
+    body = '<REAPER_PROJECT 0.1\n<TRACK\n<ITEM\n{}\n>\n>\n>'
+    changed = f'<SOURCE SECTION\n{wave}\n>' if edit == 'SECTION' else f'{edit}\n{wave}'
+    paths = _pair(tmp_path, body.format(wave), body.format(changed))
+    result = preview.compare_versions(*map(str, paths))
+    assert [d['path'] for d in result['differences']] == (
+        ['tracks[0].items[0].sources'] if edit == 'SECTION' else [])
 
 
 def test_unsupported_midi_is_named_and_not_guessed(tmp_path):
@@ -174,6 +203,343 @@ def test_reports_tempo_item_and_marker_differences(tmp_path):
     assert found['tracks[0].items[0].sources']['right'] == [{'type': 'WAVE', 'file': 'takes/riff.wav'}]
     assert found['tracks[0].items[1]']['left']['name'] == 'answer'
     assert found['tracks[0].items[1]']['right'] is None
+
+
+def test_track_level_and_mute_are_compared_apart_from_arrangement(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n'
+        'VOLPAN 1 0 -1 -1 1\nMUTESOLO 0 0 0\n>\n>',
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n'
+        'VOLPAN 0.5 0 -1 -1 1\nMUTESOLO 1 2 0\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['differences'] == []
+    assert result['mix']['identical'] is False
+    guitar = {item['name']: item for item in result['mix']['tracks']}['Guitar']
+    assert guitar['level'] == {'left': 1.0, 'right': 0.5}
+    assert guitar['mute'] == {'left': 0, 'right': 1}
+    assert 'fx' not in guitar
+    assert set(guitar) == {'name', 'level', 'mute'}
+
+
+def test_fx_bypass_and_state_hide_plugin_data(tmp_path):
+    secret = 'SECRETPLUGINSTATE'
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nFX 1\n<FXCHAIN\n'
+        'BYPASS 0 0 0\n<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\n'
+        f'{secret}\nFLOATPOS 1 2 3 4\n'
+        'FXID {AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nFX 0\n<FXCHAIN\n'
+        'BYPASS 1 1 0\n<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\n'
+        'OTHERSTATE\nFLOATPOS 9 9 9 9\n'
+        'FXID {BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    guitar = result['mix']['tracks'][0]
+    assert guitar['fx_bypass'] == {'left': False, 'right': True}
+    assert guitar['fx'] == [{
+        'name': 'VST: ReaEQ (Cockos)',
+        'bypass': {'left': False, 'right': True},
+        'offline': {'left': False, 'right': True},
+        'state_changed': True,
+    }]
+    dumped = json.dumps(result)
+    assert secret not in dumped
+    assert 'OTHERSTATE' not in dumped
+    assert 'reaeq.dylib' not in dumped
+
+
+def _chain(plugins):
+    body = ''.join(
+        f'BYPASS 0 0 0\n<VST "{name}" plug.dylib 0 ""\n{state}\n>\n' for name, state in plugins)
+    return '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n<FXCHAIN\n' + body + '>\n>\n>'
+
+
+def test_js_script_is_private_mix_state(tmp_path):
+    def script(filename):
+        return _chain([]).replace('<FXCHAIN\n', f'<FXCHAIN\n<JS "{filename}" ""\n0\n>\n')
+
+    first = script('/private folder/hidden.jsfx')
+    second = script('another.jsfx')
+    for left, right, expected in [
+        (first, second, {'state_changed': True}),
+        (_chain([]), first, {'change': 'added'}),
+        (first, _chain([]), {'change': 'removed'}),
+    ]:
+        result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+        dumped = json.dumps(result)
+        assert 'private folder' not in dumped and '.jsfx' not in dumped
+        fx, = result['mix']['tracks'][0]['fx']
+        assert fx['name'] == 'JS'
+        assert expected.items() <= fx.items()
+
+
+def test_fx_reorder_matches_unique_names(tmp_path):
+    left, right = _pair(tmp_path, _chain([
+        ('VST: ReaEQ (Cockos)', 'EQSTATE'),
+        ('VST: ReaComp (Cockos)', 'COMPSTATE'),
+    ]), _chain([
+        ('VST: ReaComp (Cockos)', 'COMPSTATE'),
+        ('VST: ReaEQ (Cockos)', 'EQSTATE'),
+    ]))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    found = {item['name']: item for item in result['mix']['tracks'][0]['fx']}
+    assert found['VST: ReaEQ (Cockos)'] == {
+        'name': 'VST: ReaEQ (Cockos)', 'order': {'left': 0, 'right': 1}}
+    assert found['VST: ReaComp (Cockos)'] == {
+        'name': 'VST: ReaComp (Cockos)', 'order': {'left': 1, 'right': 0}}
+    dumped = json.dumps(result)
+    assert 'EQSTATE' not in dumped and 'COMPSTATE' not in dumped
+    assert 'state_changed' not in dumped
+
+
+@pytest.mark.parametrize('names', ['AABB', 'BBAA'])
+def test_reordered_duplicate_track_groups_are_ambiguous(tmp_path, names):
+    def project(order):
+        tracks = ''.join(f'<TRACK\nNAME "{name}"\n>\n' for name in order)
+        return '<REAPER_PROJECT 0.1\n' + tracks + '>'
+
+    left = project(names)
+    same = preview.compare_versions(*map(str, _pair(tmp_path, left)))
+    assert same['mix'] == {'identical': True, 'tracks': []}
+    changed = preview.compare_versions(*map(str, _pair(tmp_path, left, project(names[::-1]))))
+    assert changed['mix'] == {'identical': False, 'tracks': [
+        {'name': name, 'limit': 'ambiguous-identity'} for name in dict.fromkeys(names)]}
+
+
+def _duplicate_project(kind, ids):
+    body = ''
+    for key in ids:
+        guid = f'{{00000000-0000-0000-0000-{key:012d}}}' if key else ''
+        if kind == 'track':
+            body += f'<TRACK {guid}\nNAME "A"\n>\n'
+        else:
+            body += 'BYPASS 0 0 0\n<VST "A" plug.dylib 0 ""\nPRIVATE\n>\n'
+            if guid:
+                body += f'FXID {guid}\n'
+    if kind == 'fx':
+        return _chain([]).replace('<FXCHAIN\n', '<FXCHAIN\n' + body)
+    return '<REAPER_PROJECT 0.1\n' + body + '>'
+
+
+@pytest.mark.parametrize('kind', ['track', 'fx'])
+@pytest.mark.parametrize('change', ['added', 'removed'])
+@pytest.mark.parametrize('ids, expected', [((1, 2), [0, 1]), ((1, None), [0]), ((1, 2, 2), [0])])
+def test_one_sided_duplicate_ids(tmp_path, kind, change, ids, expected):
+    full = _duplicate_project(kind, ids)
+    empty = _duplicate_project(kind, [])
+    same = preview.compare_versions(*map(str, _pair(tmp_path, full)))
+    assert same['mix'] == {'identical': True, 'tracks': []}
+    sides = (empty, full) if change == 'added' else (full, empty)
+    mix = preview.compare_versions(*map(str, _pair(tmp_path, *sides)))['mix']
+    assert not mix['identical']
+    tracks = mix['tracks']
+    entries = tracks if kind == 'track' else tracks[0].get('fx', [])
+    assert [(e['name'], e['change'], e['order']) for e in entries if 'change' in e] == [
+        ('A', change, {'left': i if change == 'removed' else None,
+                       'right': i if change == 'added' else None}) for i in expected]
+    limits = [t.get('limit') or t.get('fx_limit') for t in tracks if 'limit' in t or 'fx_limit' in t]
+    assert limits == ([] if len(expected) == len(ids) else ['ambiguous-identity'])
+    assert 'PRIVATE' not in json.dumps(mix)
+
+
+def test_reordered_duplicate_fx_groups_are_ambiguous(tmp_path):
+    left = _chain([(name, 'STATE') for name in 'AABB'])
+    right = _chain([(name, 'STATE') for name in 'BBAA'])
+    same = preview.compare_versions(*map(str, _pair(tmp_path, left)))
+    assert same['mix'] == {'identical': True, 'tracks': []}
+    changed = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert changed['mix'] == {
+        'identical': False, 'tracks': [{'name': 'Guitar', 'fx_limit': 'ambiguous-identity'}]}
+
+
+def test_ambiguous_fx_identity_is_not_paired(tmp_path):
+    left, right = _pair(tmp_path, _chain([
+        ('VST: ReaEQ (Cockos)', 'STATEONE'),
+        ('VST: ReaEQ (Cockos)', 'STATETWO'),
+    ]), _chain([
+        ('VST: ReaEQ (Cockos)', 'STATETWO'),
+        ('VST: ReaEQ (Cockos)', 'STATEONE'),
+    ]))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix']['identical'] is False
+    assert result['mix']['tracks'] == [{
+        'name': 'Guitar', 'fx_limit': 'ambiguous-identity'}]
+    dumped = json.dumps(result)
+    assert 'STATEONE' not in dumped and 'STATETWO' not in dumped
+    assert 'state_changed' not in dumped and 'order' not in dumped
+
+
+def test_reordered_tracks_keep_their_levels(tmp_path):
+    def body(top, bottom):
+        return (
+            '<REAPER_PROJECT 0.1\n'
+            f'<TRACK\nNAME "{top[0]}"\nVOLPAN {top[1]} 0 -1 -1 1\n>\n'
+            f'<TRACK\nNAME "{bottom[0]}"\nVOLPAN {bottom[1]} 0 -1 -1 1\n>\n>'
+        )
+    left, right = _pair(
+        tmp_path, body(('Guitar', '1'), ('Bass', '0.5')), body(('Bass', '0.5'), ('Guitar', '1')))
+    result = preview.compare_versions(str(left), str(right))
+    assert any(item['path'] == 'tracks[0].name' for item in result['differences'])
+    found = {item['name']: item for item in result['mix']['tracks']}
+    assert found == {
+        'Guitar': {'name': 'Guitar', 'order': {'left': 0, 'right': 1}},
+        'Bass': {'name': 'Bass', 'order': {'left': 1, 'right': 0}},
+    }
+
+
+def test_ambiguous_track_identity_is_not_paired(tmp_path):
+    def body(top, bottom):
+        return (
+            '<REAPER_PROJECT 0.1\n'
+            f'<TRACK\nNAME "Guitar"\nVOLPAN {top} 0 -1 -1 1\n>\n'
+            f'<TRACK\nNAME "Guitar"\nVOLPAN {bottom} 0 -1 -1 1\n>\n>'
+        )
+    left, right = _pair(tmp_path, body('1', '0.5'), body('0.5', '1'))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix'] == {
+        'identical': False,
+        'tracks': [{'name': 'Guitar', 'limit': 'ambiguous-identity'}],
+    }
+    assert '0.5' not in json.dumps(result['mix'])
+
+
+def test_added_fx_is_named_without_its_state(tmp_path):
+    left, right = _pair(tmp_path, _chain([
+        ('VST: ReaEQ (Cockos)', 'EQSTATE'),
+    ]), _chain([
+        ('VST: ReaEQ (Cockos)', 'EQSTATE'),
+        ('VST: ReaComp (Cockos)', 'COMPSTATE'),
+    ]))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['mix']['tracks'] == [{
+        'name': 'Guitar',
+        'fx': [{
+            'name': 'VST: ReaComp (Cockos)',
+            'change': 'added',
+            'order': {'left': None, 'right': 1},
+        }],
+    }]
+    dumped = json.dumps(result)
+    assert 'COMPSTATE' not in dumped and 'EQSTATE' not in dumped and 'plug.dylib' not in dumped
+
+
+def test_plugin_window_and_bad_level_are_not_guessed(tmp_path):
+    eq = (
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n<FXCHAIN\nBYPASS 0 0 0\n'
+        '<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\nSAMESTATE\nFLOATPOS {pos}\n'
+        'FXID {fxid}\n>\n>\n>\n>'
+    )
+    left, right = _pair(
+        tmp_path,
+        eq.format(pos='1 2 3 4', fxid='{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}'),
+        eq.format(pos='9 9 9 9', fxid='{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}'),
+    )
+    assert preview.compare_versions(str(left), str(right))['mix']['identical'] is True
+    other = _project(tmp_path / 'Bad.RPP',
+                     '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nVOLPAN nope\n>\n>')
+    found = preview.compare_versions(str(left), str(other))['mix']['tracks'][0]
+    assert found['limit'] == 'level'
+    assert 'level' not in found
+    assert 'SAMESTATE' not in json.dumps(found)
+
+
+def test_fx_metadata_after_the_plugin_is_state_not_a_chain_failure(tmp_path):
+    def body(pos, env='ENVTEXT'):
+        return (
+            '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n<FXCHAIN\n'
+            'WNDRECT 0 0 1 1\nSHOW 0\nBYPASS 0 0 0\n'
+            '<VST "VST: ReaEQ (Cockos)" plug.dylib 0 ""\nBODY\n>\n'
+            f'FLOATPOS {pos}\nFXID {{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}}\n'
+            f'<PARMENV 1 0\n{env}\n>\nWAK 0 0\n>\n>\n>'
+        )
+    left, right = _pair(tmp_path, body('1 2 3 4'), body('9 9 9 9'))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['mix']['identical'] is True
+    dumped = json.dumps(result)
+    assert 'ENVTEXT' not in dumped and 'BODY' not in dumped and 'plug.dylib' not in dumped
+
+
+def test_same_fxid_display_name_change(tmp_path):
+    body = (
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n<FXCHAIN\nBYPASS 0 0 0\n'
+        '<VST "Old" plug.dylib 0 ""\nBODY\n>\nFXID {AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}\n>\n>\n>'
+    )
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body, body.replace('Old', 'New'))))
+    assert not result['mix']['identical']
+    assert result['mix']['tracks'][0]['fx'] == [
+        {'name': 'Old', 'display_name': {'left': 'Old', 'right': 'New'}}]
+
+
+def test_fxid_after_the_plugin_pairs_a_reorder(tmp_path):
+    def plug(fxid, state):
+        return (
+            'BYPASS 0 0 0\n<VST "VST: ReaEQ (Cockos)" plug.dylib 0 ""\n'
+            f'{state}\n>\nFXID {fxid}\n'
+        )
+    left_fx = plug('{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}', 'ONE')
+    right_fx = plug('{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}', 'TWO')
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n<FXCHAIN\n' + left_fx + right_fx + '>\n>\n>',
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\n<FXCHAIN\n' + right_fx + left_fx + '>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = {item['order']['left']: item for item in result['mix']['tracks'][0]['fx']}
+    assert found[0]['order'] == {'left': 0, 'right': 1}
+    assert found[1]['order'] == {'left': 1, 'right': 0}
+    assert result['mix']['tracks'][0].get('fx_limit') is None
+    dumped = json.dumps(result)
+    assert 'ONE' not in dumped and 'TWO' not in dumped and 'state_changed' not in dumped
+
+
+def test_added_track_is_not_a_mix_match(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\n>\n>',
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\n>\n'
+        '<TRACK\nNAME "Bass"\nVOLPAN 0.5 0 -1 -1 1\n<FXCHAIN\n'
+        '<VST "VST: ReaEQ (Cockos)" reaeq.dylib 0 ""\nSECRETTRACKFX\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['mix']['identical'] is False
+    found = {item['name']: item for item in result['mix']['tracks']}
+    assert 'Guitar' not in found
+    assert found['Bass']['change'] == 'added'
+    assert found['Bass']['level'] == {'left': None, 'right': 0.5}
+    dumped = json.dumps(result)
+    assert 'SECRETTRACKFX' not in dumped and 'reaeq.dylib' not in dumped
+
+
+def test_unnamed_one_sided_track_is_not_a_mix_match(tmp_path):
+    named = '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\n>\n>'
+    added = (
+        '<REAPER_PROJECT 0.1\n<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\n>\n'
+        '<TRACK\nVOLPAN 0.25 0 -1 -1 1\n>\n>'
+    )
+    left, right = _pair(tmp_path, named, added)
+    result = preview.compare_versions(str(left), str(right))
+    assert result['mix']['identical'] is False
+    blank = [item for item in result['mix']['tracks'] if item.get('name', 'x') == '']
+    assert blank == [{
+        'name': '',
+        'change': 'added',
+        'order': {'left': None, 'right': 1},
+        'level': {'left': None, 'right': 0.25},
+        'mute': {'left': None, 'right': 0},
+    }]
+    removed = _project(tmp_path / 'OnlyBlank.RPP', '<REAPER_PROJECT 0.1\n<TRACK\nVOLPAN 0.25 0 -1 -1 1\n>\n>')
+    gone = preview.compare_versions(str(removed), str(left))
+    assert gone['mix']['identical'] is False
+    assert gone['mix']['tracks'][0]['change'] == 'removed'
+    assert gone['mix']['tracks'][0]['name'] == ''
 
 
 def test_plugin_only_edits_are_not_arrangement_differences(tmp_path):

@@ -168,21 +168,43 @@ def _inventory(raw: bytes):
     return media, external
 
 
+class _CopyRoot(int):
+    """A borrowed directory fd with a per-copy rollback journal."""
+
+    def __init__(self, fd):
+        self.created = {}
+
+
+def _check_entry(parent, name, expected):
+    actual = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    if not os.path.samestat(actual, expected):
+        raise OSError(f'Copy destination changed: {name}')
+
+
 @contextmanager
 def _directory(path: Path, base=None, *, create=False):
     """Pin each ancestor without following links, including during copying."""
     flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
     fd = os.open(path.anchor or '.', flags, dir_fd=base)
     try:
+        relative = Path()
         for part in path.parts[1:] if path.anchor else path.parts:
+            relative /= part
             if create:
                 try:
                     os.mkdir(part, 0o700, dir_fd=fd)
                 except FileExistsError:
                     pass
+                else:
+                    if isinstance(base, _CopyRoot):
+                        base.created[relative] = os.stat(part, dir_fd=fd, follow_symlinks=False)
             child = os.open(part, flags, dir_fd=fd)
             os.close(fd)
             fd = child
+            if isinstance(base, _CopyRoot):
+                expected = base.created.get(relative)
+                if expected is None or not os.path.samestat(os.fstat(fd), expected):
+                    raise OSError(f'Copy destination changed: {relative}')
         yield fd
     finally:
         os.close(fd)
@@ -201,12 +223,17 @@ def _write_verified(root, path, source, digest):
     with _directory(path.parent, root, create=True) as parent:
         flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW
         with os.fdopen(os.open(path.name, flags, 0o600, dir_fd=parent), 'wb') as dest:
+            if isinstance(root, _CopyRoot):
+                root.created[path] = os.fstat(dest.fileno())
             shutil.copyfileobj(source, dest)
     with _reader(root, path) as copied:
+        if isinstance(root, _CopyRoot) and not os.path.samestat(os.fstat(copied.fileno()), root.created[path]):
+            raise OSError(f'Copy destination changed: {path}')
         matched = hashlib.file_digest(copied, 'sha256').digest() == digest
     if not matched:
-        with _directory(path.parent, root) as parent:
-            os.unlink(path.name, dir_fd=parent)
+        if not isinstance(root, _CopyRoot):
+            with _directory(path.parent, root) as parent:
+                os.unlink(path.name, dir_fd=parent)
         raise OSError(f'Copy verification failed: {path}')
 
 
@@ -371,11 +398,14 @@ def _midi_event(item, state, rest):
     if item['notes_limit']:
         return
     tokens = rest.split()
-    if len(tokens) != 4 or not re.fullmatch(r'\d+', tokens[0]):
+    if len(tokens) not in (3, 4) or not re.fullmatch(r'\d+', tokens[0]):
         _limit_notes(item, 'event')
         return
     try:
-        status, data1, data2 = (_hex_byte(token) for token in tokens[1:])
+        status, data1, *tail = (_hex_byte(token) for token in tokens[1:])
+        if not tail and status & 0xF0 not in (0xC0, 0xD0):
+            raise ValueError('Missing MIDI data byte')
+        data2 = tail[0] if tail else None
     except ValueError:
         _limit_notes(item, 'event')
         return
@@ -415,6 +445,8 @@ def _close_midi(item, state):
         return
     if state['pooled'] and not state['events']:
         _limit_notes(item, 'pooled')
+    elif state['events'] and item['ppq'] is None:
+        _limit_notes(item, 'timing')
     elif any(state['active'].values()):
         _limit_notes(item, 'unmatched-note')
     else:
@@ -462,6 +494,8 @@ def _arrangement(raw):
                 sources.append(dict(type=source_type, file=''))
                 if item is not None:
                     item['sources'].append(sources[-1])
+                    if source_type == 'MIDI':
+                        midi_seen += 1
                 if midi is not None and item is not None:
                     _limit_notes(item, 'nested')
                     midi = None
@@ -469,7 +503,6 @@ def _arrangement(raw):
                     _limit_notes(item, 'section')
                     midi = None
                 elif source_type == 'MIDI' and item is not None and item['notes_limit'] is None:
-                    midi_seen += 1
                     if midi_seen > 1 or item['notes'] or item['ppq'] is not None:
                         _limit_notes(item, 'multiple-sources')
                     else:
@@ -490,6 +523,9 @@ def _arrangement(raw):
                 track_stack.pop()
                 item, sources, midi, midi_seen = None, [], None, 0
             elif tag == 'ITEM':
+                # Timing flags can precede the source, including MIDI inside SECTION.
+                if item is not None and not midi_seen and item['notes_limit']:
+                    item.update(notes=[], notes_limit=None)
                 item, sources, midi, midi_seen = None, [], None, 0
             elif tag == 'SOURCE' and sources:
                 if midi is not None and item is not None:
@@ -507,7 +543,8 @@ def _arrangement(raw):
         elif midi is not None and item is not None and stack[-1] == 'SOURCE' and key == 'HASDATA':
             tokens = rest.split()
             if (len(tokens) < 3 or tokens[2] != 'QN' or tokens[0] not in {'0', '1'}
-                    or not re.fullmatch(r'\d+', tokens[1]) or item['ppq'] is not None):
+                    or not re.fullmatch(r'\d+', tokens[1]) or int(tokens[1]) <= 0
+                    or item['ppq'] is not None):
                 _limit_notes(item, 'timing')
             else:
                 item['ppq'] = int(tokens[1])
@@ -571,6 +608,354 @@ def _arrangement_diff(left, right):
     return diffs
 
 
+def _number(token):
+    if not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)', token):
+        return None
+    return float(token)
+
+
+_GUID = re.compile(
+    r'^\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$')
+
+
+def _track_mix(raw):
+    """Fader, mute and track FX chain. Plugin bodies are hashed, never returned."""
+    stack = []
+    tracks: list[dict] = []
+    track = None
+    chain = None
+    plugin: dict | None = None
+    last = None
+    closed = False
+    for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
+        line = line.strip()
+        if not line:
+            continue
+        error = f'Invalid RPP chunk at line {number}'
+        if closed or '\0' in line:
+            raise ValueError(error)
+        fields = line.split(maxsplit=1)
+        key, rest = fields[0], fields[1] if len(fields) == 2 else ''
+        if key.startswith('<'):
+            tag = key[1:]
+            if line.endswith('>') or not re.fullmatch(r'[A-Za-z0-9_:.+-]+', tag):
+                raise ValueError(error)
+            if tag == 'TRACK' and stack == ['REAPER_PROJECT']:
+                token = rest.split(maxsplit=1)[0] if rest else ''
+                track = dict(name='', guid=token.upper() if _GUID.fullmatch(token) else None,
+                             level=1.0, level_ok=True, mute=0, mute_ok=True,
+                             volpan=False, mutesolo=False, fx_bypass=False,
+                             fx_bypass_ok=True, fx_seen=False, fx=[], fx_limit=None)
+                tracks.append(track)
+                chain = plugin = last = None
+            elif (tag == 'FXCHAIN' and track is not None and chain is None and plugin is None
+                    and stack == ['REAPER_PROJECT', 'TRACK']):
+                chain = dict(pending=None, plugins=[], limit=None, extra=[], capture=None)
+            elif (tag in _PLUGINS and chain is not None and plugin is None
+                    and chain.get('capture') is None
+                    and stack == ['REAPER_PROJECT', 'TRACK', 'FXCHAIN']):
+                pending = chain['pending']
+                # JS headers identify a script file, not a display name.
+                reference = _plugin_reference(rest, tag)
+                plugin = dict(name=tag if tag == 'JS' else reference, fxid=None,
+                              lines=[reference] if tag == 'JS' else [],
+                              bypass=False, offline=False, bypass_ok=pending != 'invalid')
+                if isinstance(pending, dict):
+                    plugin['bypass'] = pending['bypass']
+                    plugin['offline'] = pending['offline']
+                chain['pending'] = None
+                last = None
+            elif (chain is not None and plugin is None and chain.get('capture') is None
+                    and stack == ['REAPER_PROJECT', 'TRACK', 'FXCHAIN']):
+                chain['capture'] = tag
+                chain['capture_lines'] = [line]
+                chain['capture_extra'] = tag not in {'PARMENV', 'COMMENT'}
+            elif chain is not None and chain.get('capture') and plugin is None:
+                chain['capture_lines'].append(line)
+            elif plugin is not None:
+                plugin['lines'].append(line)
+            stack.append(tag)
+        elif not stack:
+            raise ValueError(error)
+        elif key.startswith('>'):
+            if line != '>':
+                raise ValueError(error)
+            tag = stack.pop()
+            if (chain is not None and chain.get('capture') == tag
+                    and stack == ['REAPER_PROJECT', 'TRACK', 'FXCHAIN']):
+                text = '\n'.join(chain['capture_lines'])
+                if chain.get('capture_extra') or last is None:
+                    chain['extra'].append(text)
+                else:
+                    last['lines'].append(text)
+                chain['capture'] = None
+            elif chain is not None and chain.get('capture') and plugin is None:
+                chain['capture_lines'].append('>')
+            elif (plugin is not None and tag in _PLUGINS
+                    and stack == ['REAPER_PROJECT', 'TRACK', 'FXCHAIN']):
+                plugin['index'] = len(chain['plugins'])
+                chain['plugins'].append(plugin)
+                last = plugin
+                plugin = None
+            elif tag == 'FXCHAIN' and chain is not None and stack == ['REAPER_PROJECT', 'TRACK']:
+                if chain['pending'] is not None:
+                    chain['limit'] = chain['limit'] or 'bypass'
+                for item in chain['plugins']:
+                    item['state'] = hashlib.sha256(
+                        '\n'.join(item['lines']).encode('utf-8', 'surrogateescape')).hexdigest()
+                track['fx'] = chain['plugins']
+                track['fx_extra'] = None
+                if chain['extra']:
+                    track['fx_extra'] = hashlib.sha256(
+                        '\n'.join(chain['extra']).encode('utf-8', 'surrogateescape')).hexdigest()
+                track['fx_limit'] = chain['limit']
+                chain = None
+                last = None
+            if tag == 'TRACK' and stack == ['REAPER_PROJECT']:
+                track = chain = plugin = last = None
+            closed = not stack
+        elif chain is not None and chain.get('capture') and plugin is None:
+            chain['capture_lines'].append(line)
+        elif plugin is not None:
+            if stack[-1] in _PLUGINS and key == 'FLOATPOS':
+                continue
+            if stack[-1] in _PLUGINS and key == 'FXID' and rest:
+                token = _file_name(rest)
+                if plugin['fxid'] is None and _GUID.fullmatch(token):
+                    plugin['fxid'] = token.upper()
+                    continue
+            plugin['lines'].append(line)
+        elif chain is not None and plugin is None and stack[-1] == 'FXCHAIN' and key == 'FLOATPOS':
+            pass
+        elif (chain is not None and plugin is None and stack[-1] == 'FXCHAIN'
+                and key == 'FXID' and rest):
+            token = _file_name(rest)
+            if last is not None and last['fxid'] is None and _GUID.fullmatch(token):
+                last['fxid'] = token.upper()
+            elif last is not None:
+                last['lines'].append(line)
+            else:
+                chain['extra'].append(line)
+        elif (chain is not None and plugin is None and stack[-1] == 'FXCHAIN'
+                and key in {'WAK', 'PARM_TCP'}):
+            if last is not None:
+                last['lines'].append(line)
+            else:
+                chain['extra'].append(line)
+        elif chain is not None and stack[-1] == 'FXCHAIN' and key == 'BYPASS':
+            last = None
+            parts = rest.split()
+            valid = (len(parts) == 3 and parts[0] in {'0', '1'} and parts[1] in {'0', '1'}
+                     and re.fullmatch(r'[+-]?\d+', parts[2]))
+            if chain['pending'] is not None or not valid:
+                chain['pending'] = 'invalid'
+            else:
+                chain['pending'] = dict(bypass=parts[0] == '1', offline=parts[1] == '1')
+        elif track is not None and stack == ['REAPER_PROJECT', 'TRACK']:
+            if key == 'NAME':
+                track['name'] = _file_name(rest) if rest else ''
+            elif key == 'TRACKID' and track['guid'] is None and rest:
+                token = _file_name(rest)
+                if _GUID.fullmatch(token):
+                    track['guid'] = token.upper()
+            elif key == 'VOLPAN':
+                if track['volpan']:
+                    track['level_ok'] = False
+                else:
+                    track['volpan'] = True
+                    parts = rest.split()
+                    value = _number(parts[0]) if parts else None
+                    if value is None:
+                        track['level_ok'] = False
+                    else:
+                        track['level'] = value
+            elif key == 'MUTESOLO':
+                if track['mutesolo']:
+                    track['mute_ok'] = False
+                else:
+                    track['mutesolo'] = True
+                    parts = rest.split()
+                    if not parts or parts[0] not in {'0', '1'}:
+                        track['mute_ok'] = False
+                    else:
+                        track['mute'] = int(parts[0])
+            elif key == 'FX':
+                if track['fx_seen']:
+                    track['fx_bypass_ok'] = False
+                else:
+                    track['fx_seen'] = True
+                    flag = rest.split()[:1]
+                    if flag == ['0']:
+                        track['fx_bypass'] = True
+                    elif flag != ['1']:
+                        track['fx_bypass_ok'] = False
+    if not closed:
+        raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
+    for index, item in enumerate(tracks):
+        item['index'] = index
+        for plugin in item['fx']:
+            plugin.pop('lines', None)
+    return tracks
+
+
+def _unique(items, key_of):
+    grouped = {}
+    for item in items:
+        key = key_of(item)
+        if key is not None:
+            grouped.setdefault(key, []).append(item)
+    return {key: group[0] for key, group in grouped.items() if len(group) == 1}
+
+
+def _classify(left, right, identity, sig):
+    """Pair matches, then separate definite endpoints from changed ambiguous groups."""
+    used_l, used_r, pairs = set(), set(), []
+
+    def take(pool_l, pool_r, key_of):
+        found_l, found_r = _unique(pool_l, key_of), _unique(pool_r, key_of)
+        for key, src in found_l.items():
+            dst = found_r.get(key)
+            if dst is None:
+                continue
+            pairs.append((src, dst))
+            used_l.add(id(src))
+            used_r.add(id(dst))
+
+    take(left, right, lambda item: item.get(identity))
+    remain_l = [item for item in left if id(item) not in used_l]
+    remain_r = [item for item in right if id(item) not in used_r]
+    take(remain_l, remain_r, lambda item: item.get('name') or None)
+    # Count before filtering: a name match must not make a repeated ID unique.
+    unique_ids = _unique(left + right, lambda item: item.get(identity))
+    groups = {}
+    for side, items, used in ((0, remain_l, used_l), (1, remain_r, used_r)):
+        for item in items:
+            if id(item) not in used:
+                groups.setdefault(item['name'], ([], []))[side].append(item)
+
+    endpoints, conflicts = [], []
+    for name, (before, after) in groups.items():
+        if before and after:
+            if list(map(sig, before)) != list(map(sig, after)):
+                conflicts.append(name)
+            continue
+        group = before or after
+        change = 'removed' if before else 'added'
+        unresolved = False
+        for item in group:
+            if len(group) == 1 or item.get(identity) in unique_ids:
+                endpoints.append((item, change))
+            else:
+                unresolved = True
+        if unresolved:
+            conflicts.append(name)
+    return pairs, endpoints, conflicts
+
+
+def _fx_sig(plugin):
+    bypass = plugin['bypass'] if plugin['bypass_ok'] else None
+    offline = plugin['offline'] if plugin['bypass_ok'] else None
+    # Grouping unmatched inserts by name must not erase their chain positions.
+    return (plugin['index'], plugin['name'], bypass, offline, plugin['state'])
+
+
+def _track_sig(track):
+    return (
+        track['index'], track['name'],
+        track['level'] if track['level_ok'] else None,
+        track['mute'] if track['mute_ok'] else None,
+        track['fx_bypass'] if track['fx_bypass_ok'] else None,
+        track['fx_limit'],
+        tuple(_fx_sig(plugin) for plugin in track['fx']),
+    )
+
+
+def _fx_changes(left, right):
+    changes = []
+    pairs, endpoints, conflicts = _classify(left, right, 'fxid', _fx_sig)
+    for src, dst in pairs:
+        item = dict(name=src['name'] or dst['name'])
+        if src['name'] != dst['name']:
+            item['display_name'] = dict(left=src['name'], right=dst['name'])
+        if src['index'] != dst['index']:
+            item['order'] = dict(left=src['index'], right=dst['index'])
+        if not src['bypass_ok'] or not dst['bypass_ok']:
+            item['limit'] = 'bypass'
+        else:
+            if src['bypass'] != dst['bypass']:
+                item['bypass'] = dict(left=src['bypass'], right=dst['bypass'])
+            if src['offline'] != dst['offline']:
+                item['offline'] = dict(left=src['offline'], right=dst['offline'])
+        if src['state'] != dst['state']:
+            item['state_changed'] = True
+        if set(item) - {'name'}:
+            changes.append(item)
+    changes.extend(_endpoint(item, change) for item, change in endpoints)
+    return changes, conflicts
+
+
+def _endpoint(item, change):
+    return dict(name=item['name'], change=change, order=dict(
+        left=item['index'] if change == 'removed' else None,
+        right=None if change == 'removed' else item['index']))
+
+
+def _one_track(item, change):
+    """A track that exists on only one side. Plugin bodies are not copied."""
+    entry = _endpoint(item, change)
+    if item['level_ok']:
+        entry['level'] = dict(left=item['level'] if change == 'removed' else None,
+                              right=None if change == 'removed' else item['level'])
+    else:
+        entry['limit'] = 'level'
+    if item['mute_ok']:
+        entry['mute'] = dict(left=item['mute'] if change == 'removed' else None,
+                             right=None if change == 'removed' else item['mute'])
+    else:
+        entry['limit'] = 'mute' if 'limit' not in entry else 'level-mute'
+    if item['fx_limit']:
+        entry['fx_limit'] = item['fx_limit']
+    elif item['fx']:
+        entry['fx'] = [dict(name=plugin['name'], change=change) for plugin in item['fx']]
+    return entry
+
+
+def _mix_diff(left, right):
+    """Level, mute and FX for tracks paired by unique GUID, otherwise unique name."""
+    pairs, endpoints, conflicts = _classify(left, right, 'guid', _track_sig)
+    changes = [_one_track(item, change) for item, change in endpoints]
+    for name in conflicts:
+        changes.append(dict(name=name, limit='ambiguous-identity'))
+    for src, dst in pairs:
+        entry = dict(name=src['name'] or dst['name'])
+        if src['index'] != dst['index']:
+            entry['order'] = dict(left=src['index'], right=dst['index'])
+        if not src['level_ok'] or not dst['level_ok']:
+            entry['limit'] = 'level'
+        elif src['level'] != dst['level']:
+            entry['level'] = dict(left=src['level'], right=dst['level'])
+        if not src['mute_ok'] or not dst['mute_ok']:
+            entry['limit'] = 'mute' if 'limit' not in entry else 'level-mute'
+        elif src['mute'] != dst['mute']:
+            entry['mute'] = dict(left=src['mute'], right=dst['mute'])
+        if not src['fx_bypass_ok'] or not dst['fx_bypass_ok']:
+            entry['fx_limit'] = 'fx-flag'
+        elif src['fx_bypass'] != dst['fx_bypass']:
+            entry['fx_bypass'] = dict(left=src['fx_bypass'], right=dst['fx_bypass'])
+        if src['fx_limit'] or dst['fx_limit']:
+            entry['fx_limit'] = src['fx_limit'] or dst['fx_limit']
+        if src.get('fx_extra') != dst.get('fx_extra'):
+            entry['fx_limit'] = entry.get('fx_limit') or 'unsupported-fx'
+        fx_changes, fx_conflicts = _fx_changes(src['fx'], dst['fx'])
+        if fx_conflicts:
+            entry['fx_limit'] = 'ambiguous-identity'
+        if fx_changes:
+            entry['fx'] = fx_changes
+        if set(entry) - {'name'}:
+            changes.append(entry)
+    return dict(identical=not changes, tracks=changes)
+
+
 def compare_versions(left_path: str, right_path: str) -> dict:
     """Report arrangement differences between two saved .rpp files.
 
@@ -582,13 +967,25 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     file, sysex (selected or not), a pool with no inline events, a section source,
     overlapping notes on one key, another MIDI source, or a missing note-off sets
     notes to null and names the limit. Those timings are not guessed. Other MIDI
-    messages, plugins, track volume and media bytes are not compared. Tracks and
-    items are matched in file order, not by name or GUID.
+    messages and media bytes are not compared. Arrangement tracks and items are
+    matched in file order, not by name or GUID. `mix` reports fader level
+    (VOLPAN field 1), mute (MUTESOLO field 1) and track FX changes. FX identity
+    is a unique FXID, otherwise a unique displayed name. A reported change is
+    the name, chain order, bypass, offline flag, whole-chain FX bypass, or
+    `state_changed`. Plugin bodies, window positions and raw bytes are not
+    emitted. `FXID` and `FLOATPOS` may follow the plugin block. `FXID` is identity.
+    `PARMENV`, `COMMENT` and `WAK` belong to that plugin's state and are not
+    returned. Duplicate names without an id set `ambiguous-identity` and are
+    not paired. A track or plugin present on only one side is added or removed.
+    A missing VOLPAN is unity, a missing MUTESOLO is unmuted, and
+    a missing BYPASS or FX flag is not bypassed. Pan and solo are not compared.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
-    differences = _arrangement_diff(_arrangement(_read_saved(left)), _arrangement(_read_saved(right)))
+    left_raw, right_raw = _read_saved(left), _read_saved(right)
+    differences = _arrangement_diff(_arrangement(left_raw), _arrangement(right_raw))
+    mix = _mix_diff(_track_mix(left_raw), _track_mix(right_raw))
     return dict(left_path=str(left), right_path=str(right), identical=not differences,
-                differences=differences)
+                differences=differences, mix=mix)
 
 
 def _checkpoint_project(name):
@@ -614,47 +1011,35 @@ def _reject_aliases(names):
         seen.setdefault(key, name)
 
 
-def _clear_directory(fd):
-    """Unlink entries of an fd-pinned directory. Never follow a symlink."""
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    for entry in os.listdir(fd):
-        try:
-            child = os.open(entry, flags, dir_fd=fd)
-        except NotADirectoryError:
-            os.unlink(entry, dir_fd=fd)
-            continue
-        except OSError:
-            os.unlink(entry, dir_fd=fd)
-            continue
-        try:
-            _clear_directory(child)
-        finally:
-            os.close(child)
-        os.rmdir(entry, dir_fd=fd)
-
-
-def _discard_created(parent, name):
-    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
-    fd = os.open(name, flags, dir_fd=parent)
-    try:
-        _clear_directory(fd)
-    finally:
-        os.close(fd)
+def _discard_created(parent, name, root):
+    """Roll back only recorded entries, children first, without scanning the tree."""
+    _check_entry(parent, name, os.fstat(root))
+    for path, expected in reversed(root.created.items()):
+        with _directory(path.parent, root) as folder:
+            _check_entry(folder, path.name, expected)
+            remove = os.rmdir if stat.S_ISDIR(expected.st_mode) else os.unlink
+            remove(path.name, dir_fd=folder)
+    _check_entry(parent, name, os.fstat(root))
     os.rmdir(name, dir_fd=parent)
 
 
 def _copy_into_new(parent, name, write):
-    """Create a new directory and remove it if write does not finish."""
+    """Keep the new directory pinned through publication and rollback."""
     os.mkdir(name, 0o700, dir_fd=parent)
-    try:
-        with _directory(Path(name), parent) as root:
-            write(root)
-    except Exception as original:
+    created = os.stat(name, dir_fd=parent, follow_symlinks=False)
+    with _directory(Path(name), parent) as fd:
+        if not os.path.samestat(created, os.fstat(fd)):
+            raise OSError(f'Copy destination changed: {name}')
+        root = _CopyRoot(fd)
         try:
-            _discard_created(parent, name)
-        except Exception as cleanup:
-            raise OSError(f'Incomplete directory remains: {name}: {cleanup}') from original
-        raise
+            write(root)
+            _check_entry(parent, name, created)
+        except Exception as original:
+            try:
+                _discard_created(parent, name, root)
+            except Exception as cleanup:
+                raise OSError(f'Incomplete directory remains: {name}: {cleanup}') from original
+            raise
 
 
 def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:
@@ -663,7 +1048,7 @@ def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -
     The default dry run creates nothing and does not open absolute or traversing paths.
     Paths that differ only by case or Unicode normalization are rejected.
     Execute copies relative media into a new directory and writes the project last.
-    A failed copy removes that directory and does not publish the project.
+    Rollback removes only known entries; substitution can leave an incomplete directory.
     """
     project, out = _saved_target(project_path, output_dir, execute)
     name = _checkpoint_project(project.name)
@@ -774,7 +1159,7 @@ def restore_version(archive_dir: str, output_dir: str, execute: bool = False) ->
     The default dry run writes nothing and does not open external dependencies.
     The archive is not modified. Media is copied before the project. Paths that
     differ only by case or Unicode normalization are rejected. Symlinks are not
-    followed. A failed copy removes the new directory and does not publish the project.
+    followed. Rollback removes only known entries; substitution can leave an incomplete directory.
     """
     archive, out = _plain_dir(archive_dir), _plain_dir(output_dir)
     if not isinstance(execute, bool):
