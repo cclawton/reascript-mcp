@@ -1000,11 +1000,12 @@ def _plain_number(value):
 
 
 def _mix_summary(mix):
-    """Fader, mute, insert bypass, offline, state and an added or removed insert have no bar.
+    """Fader, mute, insert bypass, offline, order, state and an added or removed insert have no bar.
 
     One-sided fader or mute values stay in the mix report. A bypass with both
-    sides known, `state_changed`, offline, or an added or removed insert is summarized.
-    The plugin body is not copied. Order stays in `mix`.
+    sides known, `state_changed`, offline, a chain reorder, or an added or removed
+    insert is summarized. The plugin body is not copied. A one-sided chain slot
+    is not called a reorder.
     """
     lines = []
     for track in mix['tracks']:
@@ -1051,6 +1052,15 @@ def _mix_summary(mix):
                           f"{'on' if offline['left'] else 'off'} to "
                           f"{'on' if offline['right'] else 'off'}; "
                           'this is a track insert, not a bar')))
+            order = plugin.get('order')
+            left_slot, right_slot = (order or {}).get('left'), (order or {}).get('right')
+            if (isinstance(left_slot, int) and isinstance(right_slot, int)
+                    and not isinstance(left_slot, bool) and not isinstance(right_slot, bool)
+                    and left_slot != right_slot):
+                lines.append(dict(
+                    track=name, fx=plugin_name, change='order', limit='no-position',
+                    text=(f"{name}, {plugin_name} order {left_slot} to {right_slot}; "
+                          'this is the insert chain, not a bar')))
             if plugin.get('state_changed') is True:
                 lines.append(dict(
                     track=name, fx=plugin_name, change='state', limit='no-position',
@@ -1153,9 +1163,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     changed fader or mute names the track and sets `limit` to `no-position`.
     An insert bypass with both sides known names the track and plugin and sets
     `limit` to `no-position`. Offline uses that same limit and does not give a bar.
-    `state_changed` uses the same limit and the word state, not the plugin body.
-    An added or removed insert is named the same way. FX order, the added or
-    removed item itself, item length and tempo envelopes are not summarized.
+    A chain reorder names both zero-based slots and is not a bar. `state_changed`
+    uses the same limit and the word state, not the plugin body. An added or
+    removed insert is named the same way. The added or removed item itself,
+    item length and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

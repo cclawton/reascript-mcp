@@ -877,3 +877,35 @@ def test_summary_names_an_insert_offline_change_without_a_bar(tmp_path):
     dumped = json.dumps(result['summary'])
     assert 'SAMESTATE' not in dumped and 'reaeq.dylib' not in dumped
     assert 'beat' not in result['summary'][0]['text']
+
+
+def test_summary_names_an_insert_reorder_without_a_bar(tmp_path):
+    left, right = _pair(tmp_path, _chain([
+        ('VST: ReaEQ (Cockos)', 'EQSTATE'),
+        ('VST: ReaComp (Cockos)', 'COMPSTATE'),
+    ]), _chain([
+        ('VST: ReaComp (Cockos)', 'COMPSTATE'),
+        ('VST: ReaEQ (Cockos)', 'EQSTATE'),
+    ]))
+    result = preview.compare_versions(str(left), str(right))
+    assert result['identical'] is True
+    assert result['mix']['identical'] is False
+    assert result['summary'] == [
+        {
+            'track': 'Guitar',
+            'fx': 'VST: ReaEQ (Cockos)',
+            'change': 'order',
+            'limit': 'no-position',
+            'text': 'Guitar, VST: ReaEQ (Cockos) order 0 to 1; this is the insert chain, not a bar',
+        },
+        {
+            'track': 'Guitar',
+            'fx': 'VST: ReaComp (Cockos)',
+            'change': 'order',
+            'limit': 'no-position',
+            'text': 'Guitar, VST: ReaComp (Cockos) order 1 to 0; this is the insert chain, not a bar',
+        },
+    ]
+    dumped = json.dumps(result['summary'])
+    assert 'EQSTATE' not in dumped and 'COMPSTATE' not in dumped and 'plug.dylib' not in dumped
+    assert 'beat' not in dumped

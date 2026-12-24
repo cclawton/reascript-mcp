@@ -198,7 +198,8 @@ described. A fader, mute or insert bypass names the track and sets `limit` to
 `no-position`, because it is not a place in the song. An insert bypass also
 names the plugin. Offline and a state change say only what changed. The body
 is not copied. An added or removed insert is named and is not given a bar.
-FX order, item length and tempo envelopes are not in `summary`.
+A chain reorder gives both zero-based slots and is not a bar. Item length and
+tempo envelopes are not in `summary`.
 
 ## Restore a checkpoint into a new folder
 
