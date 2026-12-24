@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -962,7 +963,8 @@ def _quarter_metre(tempo):
         return None
     bpm, beats, denom = tempo[0]
     if (denom != 4 or isinstance(beats, bool) or not isinstance(beats, int) or beats <= 0
-            or isinstance(bpm, bool) or not isinstance(bpm, (int, float)) or bpm <= 0):
+            or isinstance(bpm, bool) or not isinstance(bpm, (int, float))
+            or not math.isfinite(bpm) or bpm <= 0):
         return None
     return float(bpm), beats
 
@@ -1091,11 +1093,12 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     `summary` does not replace `differences` or `mix`. An item move names the
     track, item, section, bar and beat only when both projects share one TEMPO
     line (bpm, beats per bar, denominator 4), both positions land on a beat, and
-    one named marker covers each position. A different tempo map sets `limit`
-    to `tempo-map`, an off-beat position sets `off-grid`, and no single marker
-    sets `section`. Those cases do not invent a bar. A changed fader or mute
-    names the track and sets `limit` to `no-position`. FX, added or removed
-    items, item length and tempo envelopes are not summarized.
+    one named marker covers each position. A different tempo map, or a shared
+    bpm that is not finite, sets `limit` to `tempo-map`. An off-beat position
+    sets `off-grid`, and no single marker sets `section`. Those cases do not
+    invent a bar. A changed fader or mute names the track and sets `limit` to
+    `no-position`. FX, added or removed items, item length and tempo envelopes
+    are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

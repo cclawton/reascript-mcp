@@ -718,3 +718,20 @@ def test_summary_does_not_invent_a_bar_for_a_fader(tmp_path):
             'text': 'Guitar mute 0 to 1; this is the track mute, not a bar',
         },
     ]
+
+
+def test_summary_does_not_guess_a_bar_for_an_infinite_tempo(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO inf 7 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 0\nLENGTH 3.5\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO inf 7 4\nMARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\nPOSITION 3.5\nLENGTH 3.5\nNAME "riff"\n<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'tempo-map',
+        'text': 'Guitar, riff moves; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
