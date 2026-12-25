@@ -1306,3 +1306,39 @@ def test_summary_names_level_mute_without_a_number(tmp_path):
     assert 'nope' not in dumped
     assert 'bar ' not in result['summary'][0]['text']
     assert not any(character.isdigit() for character in result['summary'][0]['text'])
+
+
+def test_summary_counts_a_longer_left_list_without_naming_the_removed_item(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n'
+        '<ITEM\nPOSITION 2\nLENGTH 1\nNAME "extra"\n'
+        '<SOURCE WAVE\nFILE "Media/extra.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[1]']['right'] is None
+    assert found['tracks[0].items[1]']['left']['name'] == 'extra'
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 2,
+        'right': 1,
+        'text': 'Guitar item count 2 to 1; which item was removed is not named',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert 'extra' not in dumped
+    assert 'Media/extra.wav' not in dumped
+    assert 'Media/riff.wav' not in dumped
+    assert ' moved' not in result['summary'][0]['text']
+    assert 'moves' not in result['summary'][0]['text']
+    assert 'bar' not in result['summary'][0]['text']
+    assert not (tmp_path / 'Media' / 'extra.wav').exists()
