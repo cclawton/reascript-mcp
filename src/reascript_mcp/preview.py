@@ -1145,6 +1145,7 @@ def _musician_summary(left, right, mix):
 
     File order is not item identity. A different item count is `item-count`, not a move.
     A named item is added, not a move, when the left side of that track has no items.
+    It is removed, not a move, when the right side has no items.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1185,6 +1186,9 @@ def _musician_summary(left, right, mix):
         if not ltrack['items'] and rtrack['items']:
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
+        elif ltrack['items'] and not rtrack['items']:
+            lines.extend(_one_sided_item_lines(
+                ltrack['name'], ltrack['items'], 'removed', left['markers'], metre))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1230,12 +1234,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     A chain reorder names both zero-based slots and is not a bar. `state_changed`
     uses the same limit and the word state, not the plugin body. An added or
     removed insert is named the same way. A named item is summarized as added
-    when that same-named track has no items on the left. Its section, bar and
+    when that same-named track has no items on the left, and as removed when it
+    has no items on the right. Its section, bar and
     beat are stated only when both projects share one x/4 tempo, the position
     lands on a beat, and one named marker on the side with the item covers it.
     Otherwise `limit` is `tempo-map`, `off-grid` or `section`, the position is
     in seconds, and no bar is invented. The source file is not copied and the
-    line is not a move. A removed item, an item on a longer list, item length
+    line is not a move. An item on a longer list, item length
     and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
