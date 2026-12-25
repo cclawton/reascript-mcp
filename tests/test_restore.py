@@ -73,6 +73,74 @@ def test_tampered_archive_is_not_restored(tmp_path):
     assert not dest.exists()
 
 
+def test_restore_rejects_case_alias_paths(tmp_path):
+    _src, _media, archive, dest = _archived(tmp_path)
+    receipt = archive / 'checkpoint.json'
+    manifest = json.loads(receipt.read_text())
+    manifest['sha256']['Media/One.wav'] = manifest['sha256']['Media/one.wav']
+    receipt.write_text(json.dumps(manifest))
+    for execute in (False, True):
+        with pytest.raises(ValueError, match='alias'):
+            preview.restore_version(str(archive), str(dest), execute)
+        assert not dest.exists()
+    assert (archive / 'Media' / 'one.wav').read_bytes() == b'first take'
+
+
+@pytest.mark.parametrize('foreign_link', [False, True])
+def test_interrupted_restore_removes_only_created_entries(tmp_path, monkeypatch, foreign_link):
+    import os
+    import shutil
+    src, _media, archive, dest = _archived(tmp_path)
+    keep = tmp_path / 'keep'
+    keep.mkdir()
+    secret = keep / 'secret.txt'
+    secret.write_bytes(b'keep')
+    real = preview._write_verified
+
+    def plant(root, path, source, digest):
+        real(root, path, source, digest)
+        if foreign_link and path.name == 'one.wav':
+            os.symlink(keep, 'trapdir', dir_fd=root)
+
+    def corrupt(source, target):
+        data = source.read()
+        target.write(b'not-the-project' if data.startswith(b'<REAPER_PROJECT') else data)
+
+    monkeypatch.setattr(preview, '_write_verified', plant)
+    monkeypatch.setattr(shutil, 'copyfileobj', corrupt)
+    with pytest.raises(OSError, match='Incomplete directory' if foreign_link else 'verification'):
+        preview.restore_version(str(archive), str(dest), True)
+    if foreign_link:
+        assert list(dest.iterdir()) == [dest / 'trapdir']
+        assert (dest / 'trapdir').is_symlink()
+    else:
+        assert not dest.exists()
+    assert secret.read_bytes() == b'keep'
+    assert (archive / src.name).read_bytes().startswith(b'<REAPER_PROJECT')
+    assert (archive / 'Media' / 'one.wav').read_bytes() == b'first take'
+
+
+def test_symlink_checkpoint_paths_create_nothing(tmp_path):
+    src, media, archive, dest = _archived(tmp_path)
+    linked_media = tmp_path / 'linked.wav'
+    linked_media.symlink_to(media)
+    linked_project = tmp_path / 'Linked.RPP'
+    linked_project.write_bytes(
+        b'<REAPER_PROJECT 0.1\n<TRACK\n<ITEM\n<SOURCE WAVE\nFILE "linked.wav"\n>\n>\n>\n>'
+    )
+    out = tmp_path / 'archive-link'
+    with pytest.raises(OSError):
+        preview.checkpoint_song(str(linked_project), str(out), True)
+    assert not out.exists()
+    assert media.read_bytes() == b'first take'
+    archive_link = tmp_path / 'via-link'
+    archive_link.symlink_to(archive, target_is_directory=True)
+    with pytest.raises(OSError):
+        preview.restore_version(str(archive_link), str(dest), True)
+    assert not dest.exists()
+    assert (archive / src.name).read_bytes().startswith(b'<REAPER_PROJECT')
+
+
 def test_interrupted_restore_does_not_publish_project(tmp_path, monkeypatch):
     import shutil
     src, _media, archive, dest = _archived(tmp_path)

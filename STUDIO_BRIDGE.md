@@ -108,8 +108,11 @@ Save first. `checkpoint_song` reads the disk project, not an open tab, and never
 2. Repeat with `execute: true` only after checking that list. The archive keeps the
    original filename, relative media and `checkpoint.json` (hashes plus the same external
    list). `verified` means those checksums matched.
-3. Do not reuse an existing folder. A failed checksum removes that file and does not
-   publish the project. Other files from a failed copy may remain.
+3. Do not reuse an existing folder. Paths that differ only by case or Unicode
+   normalization are rejected and nothing is created. Symlink paths are not
+   followed. On failure, cleanup removes only entries created by this copy and
+   stops on substitution. If removal fails, the error says the incomplete directory
+   remains; do not open or reuse it.
 
 This is not a branch, comparison, promotion or restore. Plugin libraries and files
 outside the project stay where they are.
@@ -124,17 +127,83 @@ arrangement matches. `differences` lists changes by file order:
 
 - `tempo`: every project-level TEMPO line, including a later metre change
 - `markers[n].id`, `.position` and `.name`
-- `tracks[n].name` and each item's position, length, name, first mute number and sources
+- `tracks[n].name` and each item's position, length, name, first mute number, sources,
+  `ppq`, `notes` and `notes_limit`
 
 A source is its type and the FILE text. Absolute paths and traversal in that text are
 reported and not opened. An added or removed track, marker or item is the whole
 entry, with the other side null. Symlinks and `..` in either project path are rejected.
 An unclosed project is rejected and nothing is written.
 
-Plugins, recording paths, MIDI notes, track mute and volume, marker colours and media
-bytes are not compared. Tempo curves inside TEMPOENVEX are not compared. Tracks are
-not matched by name or GUID, so a reorder looks like changes at each index. This does
-not copy, promote or restore either version.
+Plugins, recording paths, marker colours and media bytes are not part of
+`differences`. Track fader level, mute and insert FX are reported separately
+on `mix` and do not change `identical`. Tempo curves inside TEMPOENVEX are not
+compared. Embedded `SOURCE MIDI`
+notes are compared: pitch, zero-based channel, note-on velocity, and start/end in
+PPQ ticks accumulated from each event delta, including program changes and
+channel pressure. A note-on with velocity 0 ends a note,
+as does status `8n` and all-notes-off or all-sound-off on that channel. `notes` is
+null and `notes_limit` names the reason, without a guessed time, when the source
+offset is not zero, playback rate is not 1, including on a later take, the MIDI is an external file, timing is
+missing or lacks a positive `HASDATA` PPQ in `QN`, events are only in a pool, a sysex (including a selected one) or nested source is present, the
+MIDI is inside a section, two notes overlap on the same key, more than one MIDI source is present, or a note has no note-off. Other MIDI messages are ignored.
+The external file is not opened. Tracks are not matched by name or GUID, so a
+reorder looks like changes at each index. This does not copy, promote or restore
+either version.
+
+`mix.identical` is true when fader level, mute and insert FX match. Level is
+VOLPAN field 1. Mute is MUTESOLO field 1. A missing VOLPAN is unity and a
+missing MUTESOLO is unmuted. Pan and solo are ignored. Tracks pair by a unique
+GUID, otherwise by a unique name. A reorder of those tracks reports `order`
+and keeps each track's level. Changes to duplicate tracks without GUIDs,
+including group reorders, set `limit` to `ambiguous-identity` without guessing
+which copy moved. Unchanged groups compare equal.
+
+For same-name tracks or inserts left on only one side after matching, each
+copy with a unique GUID or FXID is reported as `added` or `removed` with its
+zero-based `order`. Copies in that group with missing or repeated IDs are
+reported together as ambiguous.
+
+Insert FX are the plugins in the track `<FXCHAIN`. Each plugin's bypass and
+offline flags are the `BYPASS` line immediately before that plugin: field 1
+is bypass, field 2 is offline, and neither is a bitmask. A missing line means
+not bypassed and not offline. The track `FX` value is the whole-chain bypass
+(`0` bypassed, `1` or absent not bypassed). Plugins pair by a unique `FXID`,
+otherwise by a unique displayed name. A change reports `display_name` (left and
+right names for the same FXID), `order`, `bypass`,
+`offline`, `state_changed`, or `change` `added` or `removed`. `state_changed`
+means the plugin body changed after ignoring `FLOATPOS` and `FXID`. JS effects
+use the label `JS` and include the script reference in the state comparison.
+The body, preset blob and file name are never returned. Changes to duplicate
+inserts without `FXID`, including group reorders, set `fx_limit` to
+`ambiguous-identity` without pairing individual copies. `FXID` may
+follow the plugin block and is that plugin's identity. `FLOATPOS` is the
+window and is ignored. `PARMENV`, `COMMENT` and `WAK` after the plugin belong
+to its state and are not returned. A track or plugin that exists on only one
+side is `added` or `removed`; a rename without a GUID is not treated as the
+same track. Input FX, take FX and item FX are not compared. An unreadable
+level, mute or bypass sets a limit instead of a guessed value.
+
+`summary` is a separate list of short sentences. It does not remove `differences`
+or `mix`. Same-named items in corresponding file-order slots get before/after positions,
+not a claim that one item moved. Matching source descriptions do not establish
+identity. The summary names the section, bar and beat
+only when both files share one `TEMPO` line whose third field is `4`, both
+positions land on a beat, and the same single named marker covers each position.
+Bar 1 beat 1 is the start. A tempo envelope on either side, a tempo map that is missing, different on each side,
+or longer than one line, and a shared bpm that is not finite, set `limit` to
+`tempo-map` and state no bar. A position between beats sets `off-grid` and is
+not rounded. If no single marker covers the position, `limit` is `section`. A
+same-named pair is not called a move when the item count differs: `limit` is
+`item-count` and no bar is stated. Missing or unequal source descriptions set
+`item-identity`. Limited entries report the observed positions in seconds instead. The added or removed item itself is not
+described. A fader, mute, whole-chain bypass or insert bypass names the track
+and sets `limit` to `no-position`, because it is not a place in the song. An
+insert bypass also names the plugin. Offline and a state change say only what
+changed. The body is not copied. An added or removed insert is named and is
+not given a bar.
+A chain reorder gives both zero-based slots and is not a bar. Item length and
+tempo envelopes are not in `summary`.
 
 ## Restore a checkpoint into a new folder
 
@@ -146,9 +215,12 @@ Save first. `restore_version` reads a `checkpoint_song` archive, not an open tab
    `verified` means those archive checksums matched.
 2. Repeat with `execute: true` only after that check. The new folder receives the relative media and,
    last, the original project file. The archive, including `checkpoint.json`, is left unchanged.
-3. Do not reuse an existing folder. A failed checksum removes that restored file and does not publish
-   the project. Other files from a failed copy may remain. A missing or tampered archive file creates
-   no folder.
+3. Do not reuse an existing folder, and do not place it inside the archive under
+   another spelling. Paths that differ only by case or Unicode normalization are
+   rejected. Symlinks are not followed. On failure, cleanup removes only entries
+   created by this restore and stops on substitution. If removal fails, the error says the
+   incomplete directory remains; do not open or reuse it. A missing or tampered
+   archive file creates no folder.
 
 This does not compare, promote, or overwrite either the archive or an existing song.
 

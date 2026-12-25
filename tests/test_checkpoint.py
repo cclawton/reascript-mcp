@@ -76,6 +76,53 @@ def test_execute_writes_verified_archive_without_external_files(tmp_path):
         preview.checkpoint_song(str(src), str(out), True)
 
 
+@pytest.mark.parametrize('other', ['Media/One.wav', 'media/one.wav'])
+@pytest.mark.parametrize('execute', [False, True])
+def test_case_alias_media_creates_nothing(tmp_path, other, execute):
+    src, media, out = _song(tmp_path)
+    src.write_bytes(src.read_bytes().replace(
+        b'FILE "Media/one.wav"',
+        b'FILE "Media/one.wav"\n>\n>\n<ITEM\n<SOURCE WAVE\nFILE "' + other.encode() + b'"',
+    ))
+    with pytest.raises(ValueError, match='alias'):
+        preview.checkpoint_song(str(src), str(out), execute)
+    assert not out.exists()
+    assert media.read_bytes() == b'first take'
+
+
+def test_media_aliasing_the_project_name_creates_nothing(tmp_path):
+    src = tmp_path / 'Demo.RPP'
+    src.write_bytes(
+        b'<REAPER_PROJECT 0.1\n<TRACK\n<ITEM\n<SOURCE WAVE\nFILE "demo.rpp"\n>\n>\n>\n>'
+    )
+    out = tmp_path / 'archive'
+    for execute in (False, True):
+        with pytest.raises(ValueError, match='alias'):
+            preview.checkpoint_song(str(src), str(out), execute)
+        assert not out.exists()
+    assert src.read_bytes().startswith(b'<REAPER_PROJECT')
+
+
+def test_unicode_alias_media_creates_nothing(tmp_path):
+    folder = tmp_path / 'Media'
+    folder.mkdir()
+    nfc = 'caf\u00e9.wav'
+    nfd = 'cafe\u0301.wav'
+    (folder / nfc).write_bytes(b'first take')
+    src = tmp_path / 'Demo.RPP'
+    src.write_bytes(
+        '<REAPER_PROJECT 0.1\n<TRACK\n'
+        f'<ITEM\n<SOURCE WAVE\nFILE "Media/{nfc}"\n>\n>\n'
+        f'<ITEM\n<SOURCE WAVE\nFILE "Media/{nfd}"\n>\n>\n'
+        '>\n>'.encode()
+    )
+    out = tmp_path / 'archive'
+    with pytest.raises(ValueError, match='alias'):
+        preview.checkpoint_song(str(src), str(out))
+    assert not out.exists()
+    assert (folder / nfc).read_bytes() == b'first take'
+
+
 def test_missing_relative_media_does_not_create_archive(tmp_path):
     src, media, out = _song(tmp_path)
     media.unlink()
@@ -95,7 +142,8 @@ def test_source_change_during_checkpoint_does_not_publish_project(tmp_path, monk
     monkeypatch.setattr(preview, '_write_verified', change)
     with pytest.raises(ValueError, match='changed'):
         preview.checkpoint_song(str(src), str(out), True)
-    assert not (out / src.name).exists()
+    assert not out.exists()
+    assert media.read_bytes() == b'recorded while copying'
 
 
 def test_traversal_file_is_reported_and_not_copied(tmp_path):
@@ -121,6 +169,86 @@ def test_failed_checkpoint_verification_does_not_publish_project(tmp_path, monke
     with pytest.raises(OSError, match='verification'):
         preview.checkpoint_song(str(src), str(out), True)
     assert not (out / src.name).exists()
+
+
+@pytest.mark.parametrize('swap', ['archive', 'Media', 'one.wav', 'extra'])
+def test_checkpoint_cleanup_preserves_foreign_entries(tmp_path, monkeypatch, swap):
+    src, _, out = _song(tmp_path)
+
+    def interrupt(source, dest):
+        dest.write(source.read())
+        if swap != 'extra':
+            target = {'archive': out, 'Media': out / 'Media',
+                      'one.wav': out / 'Media/one.wav'}[swap]
+            target.rename(tmp_path / 'moved')
+        (out / 'Media').mkdir(parents=True, exist_ok=True)
+        (out / 'Media/one.wav' if swap != 'extra' else out / 'extra').write_bytes(b'keep')
+        raise OSError('interrupted')
+
+    monkeypatch.setattr(shutil, 'copyfileobj', interrupt)
+    with pytest.raises(OSError):
+        preview.checkpoint_song(str(src), str(out), True)
+    assert (out / ('extra' if swap == 'extra' else 'Media/one.wav')).read_bytes() == b'keep'
+
+
+@pytest.mark.parametrize('operation', ['checkpoint', 'restore'])
+def test_keyboard_interrupt_rolls_back_copy(tmp_path, monkeypatch, operation):
+    src, media, out = _song(tmp_path)
+    if operation == 'restore':
+        preview.checkpoint_song(str(src), str(out), True)
+        target = tmp_path / 'restored'
+    else:
+        target = out
+
+    def interrupt(source, dest):
+        dest.write(source.read())
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(shutil, 'copyfileobj', interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        if operation == 'checkpoint':
+            preview.checkpoint_song(str(src), str(target), True)
+        else:
+            preview.restore_version(str(out), str(target), True)
+    assert not target.exists()
+    assert media.read_bytes() == b'first take'
+    if operation == 'restore':
+        assert (out / 'Media/one.wav').read_bytes() == b'first take'
+
+
+def test_setup_interrupt_warns_if_new_directory_may_remain(tmp_path, monkeypatch):
+    src, _, out = _song(tmp_path)
+    original_stat = preview.os.stat
+
+    def interrupt(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == out.name and kwargs.get('dir_fd') is not None:
+            raise KeyboardInterrupt()
+        return result
+
+    monkeypatch.setattr(preview.os, 'stat', interrupt)
+    with pytest.raises(OSError, match='Incomplete directory.*archive') as error:
+        preview.checkpoint_song(str(src), str(out), True)
+    assert isinstance(error.value.__cause__, KeyboardInterrupt)
+    assert out.is_dir()
+
+
+def test_interrupted_checkpoint_removes_the_new_directory(tmp_path, monkeypatch):
+    src, media, out = _song(tmp_path)
+    sibling = tmp_path / 'keep.txt'
+    sibling.write_bytes(b'keep')
+
+    def corrupt_project(source, dest):
+        data = source.read()
+        dest.write(b'not-the-project' if data.startswith(b'<REAPER_PROJECT') else data)
+
+    monkeypatch.setattr(shutil, 'copyfileobj', corrupt_project)
+    with pytest.raises(OSError, match='verification'):
+        preview.checkpoint_song(str(src), str(out), True)
+    assert not out.exists()
+    assert media.read_bytes() == b'first take'
+    assert src.read_bytes().startswith(b'<REAPER_PROJECT')
+    assert sibling.read_bytes() == b'keep'
 
 
 def test_checkpoint_tool_through_mcp(tmp_path):

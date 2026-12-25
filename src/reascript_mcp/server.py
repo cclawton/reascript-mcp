@@ -37,7 +37,7 @@ _tool_registry: dict[str, dict[str, Any]] = {
     },
     "branch_song": {"description": "Branch a saved song at a verified revision", "fn": branch_song},
     "checkpoint_song": {"description": "Archive a saved song and report external dependencies", "fn": checkpoint_song},
-    "compare_versions": {"description": "Report arrangement differences between two saved projects", "fn": compare_versions},
+    "compare_versions": {"description": "Report arrangement, mix and a musical summary between two saved projects", "fn": compare_versions},
     "restore_version": {"description": "Verify a checkpoint and restore it into a new directory", "fn": restore_version},
     "clone_preview": {"description": "Validate and optionally clone a saved project", "fn": clone_preview},
     "write_reascript_file": {
