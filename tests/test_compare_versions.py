@@ -1342,3 +1342,28 @@ def test_summary_counts_a_longer_left_list_without_naming_the_removed_item(tmp_p
     assert 'moves' not in result['summary'][0]['text']
     assert 'bar' not in result['summary'][0]['text']
     assert not (tmp_path / 'Media' / 'extra.wav').exists()
+
+
+def test_summary_names_an_unreadable_mute_without_a_number(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\nMUTESOLO 0 0 0\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\nMUTESOLO nope\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = result['mix']['tracks'][0]
+    assert found['limit'] == 'mute'
+    assert 'mute' not in found
+    assert 'level' not in found
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'mute',
+        'limit': 'unreadable',
+        'text': 'Guitar mute could not be read; this is the track mute, not a bar',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert 'nope' not in dumped
+    assert 'bar ' not in result['summary'][0]['text']
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
