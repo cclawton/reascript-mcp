@@ -1152,7 +1152,7 @@ def _musician_summary(left, right, mix):
     File order is not item identity. A different item count is `item-count`, not a move.
     A named item is added, not a move, when the left side of that track has no items.
     It is removed, not a move, when the right side has no items.
-    A length change at the same position, with the same sources and item count, is seconds, not a bar.
+    A length change with the same sources and item count is seconds, not a bar, even if the position changed.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1168,6 +1168,7 @@ def _musician_summary(left, right, mix):
             if litem['position'] != ritem['position']:
                 entry = dict(track=ltrack['name'], item=litem['name'], change='position')
                 before, after = litem['position'], ritem['position']
+                placed = False
                 if len(ltrack['items']) != len(rtrack['items']):
                     limit, reason = 'item-count', 'item counts differ'
                 elif not litem['sources'] or litem['sources'] != ritem['sources']:
@@ -1185,13 +1186,15 @@ def _musician_summary(left, right, mix):
                                          text=f"{label}, {section}: before {_place_text(left_at)}; "
                                               f"after {_place_text(right_at)}")
                             lines.append(entry)
-                            continue
-                        limit, reason = 'section', 'no single section marker covers both positions'
-                before_text = 'unknown' if before is None else f'{before} s'
-                after_text = 'unknown' if after is None else f'{after} s'
-                entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
-                lines.append(entry)
-            elif (len(ltrack['items']) == len(rtrack['items'])
+                            placed = True
+                        else:
+                            limit, reason = 'section', 'no single section marker covers both positions'
+                if not placed:
+                    before_text = 'unknown' if before is None else f'{before} s'
+                    after_text = 'unknown' if after is None else f'{after} s'
+                    entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
+                    lines.append(entry)
+            if (len(ltrack['items']) == len(rtrack['items'])
                     and litem['sources'] and litem['sources'] == ritem['sources']
                     and _known_length(litem['length']) and _known_length(ritem['length'])
                     and litem['length'] != ritem['length']):
@@ -1256,10 +1259,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     lands on a beat, and one named marker on the side with the item covers it.
     Otherwise `limit` is `tempo-map`, `off-grid` or `section`, the position is
     in seconds, and no bar is invented. The source file is not copied and the
-    line is not a move. A same-named pair with the same item count, the same
-    position and the same source description reports a changed length in
-    seconds. `limit` is `duration`. That line is not a bar and not a move.
-    Unequal sources, a different position, a different item count, or a missing
+    line is not a move. A same-named pair with the same item count and the same
+    source description reports a changed length in seconds, whether or not the
+    position changed. `limit` is `duration`. That line is not a bar and not a move.
+    Unequal sources, a different item count, or a missing
     length do not get that line. An item on a longer list and tempo envelopes
     are not summarized.
     """
