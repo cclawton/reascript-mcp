@@ -16,6 +16,32 @@ def _pair(tmp_path, left, right=None):
     return saved, other
 
 
+_IGUID_A = '{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}'
+_IGUID_B = '{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}'
+_IGUID_C = '{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}'
+_IGUID_D = '{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}'
+_IGUID_E = '{EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE}'
+
+
+def _wave_items(*items):
+    body = ''
+    for item in items:
+        body += '<ITEM\n'
+        if item.get('iguid') is not None:
+            body += f"IGUID {item['iguid']}\n"
+        body += (
+            f"POSITION {item['position']}\nLENGTH 1\nNAME \"{item['name']}\"\n"
+            f"<SOURCE WAVE\nFILE \"Media/{item['name']}.wav\"\n>\n>\n"
+        )
+    return body
+
+
+def _guitar_project(items, tempo='120 4 4'):
+    return ('<REAPER_PROJECT 0.1\n'
+            f'TEMPO {tempo}\nMARKER 1 0 "Intro" 0\n'
+            '<TRACK\nNAME "Guitar"\n' + items + '>\n>')
+
+
 def test_embedded_note_uses_event_deltas(tmp_path):
     def body(pitch):
         return (
@@ -754,6 +780,121 @@ def test_summary_does_not_round_an_off_grid_position(tmp_path):
     assert 'bar' not in result['summary'][0]['text']
 
 
+@pytest.mark.parametrize('bpm', [120, 100, 1])
+def test_on_bar_returns_none_when_beats_overflow_a_float(bpm):
+    assert preview._on_bar(1e308, bpm, 4) is None
+    assert preview._on_bar(2, 120, 4) == {'bar': 2, 'beat': 1}
+
+
+def test_on_bar_returns_none_when_the_beat_duration_overflows():
+    assert preview._on_bar(2.4, 1e-320, 4) is None
+
+
+def test_quarter_metre_rejects_a_tempo_too_large_for_a_float():
+    assert preview._quarter_metre([(10 ** 400, 4, 4)]) is None
+
+
+@pytest.mark.parametrize('tempo', ['120 4 4', '100 4 4', '1 4 4'])
+def test_summary_does_not_overflow_a_bar_for_a_huge_finite_position(tmp_path, tempo):
+    def project(position):
+        return ('<REAPER_PROJECT 0.1\n'
+                f'TEMPO {tempo}\nMARKER 1 0 "Intro" 0\n'
+                '<TRACK\nNAME "Guitar"\n<ITEM\n'
+                f'POSITION {position}\nLENGTH 1\nNAME "riff"\n'
+                '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project(0), project('1e308'))))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'off-grid',
+        'text': 'Guitar, riff: before 0.0 s; after 1e+308 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('tempo', ['120 4 4', '100 4 4', '1 4 4'])
+@pytest.mark.parametrize('change', ['added', 'removed'])
+def test_summary_one_sided_huge_finite_position_has_no_bar(tmp_path, tempo, change):
+    full = _guitar_project(_wave_items(
+        dict(name='riff', position='1e308'),
+    ), tempo=tempo)
+    empty = _guitar_project('', tempo=tempo)
+    left, right = (empty, full) if change == 'added' else (full, empty)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': change,
+        'limit': 'off-grid',
+        'text': f'Guitar, riff {change}: 1e+308 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_invent_a_bar_for_a_tiny_tempo(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0),
+    ), tempo='1e-320 4 4')
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=2.4),
+    ), tempo='1e-320 4 4')
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'off-grid',
+        'text': 'Guitar, riff: before 0.0 s; after 2.4 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_crash_or_invent_a_bar_for_a_huge_integer_tempo(tmp_path):
+    tempo = '1' + '0' * 399 + ' 4 4'
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0),
+    ), tempo=tempo)
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=2),
+    ), tempo=tempo)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'tempo-map',
+        'text': 'Guitar, riff: before 0.0 s; after 2.0 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('tempo,position', [
+    ('120 4 4', 2),
+    ('100 4 4', 2.4),
+    ('1 4 4', 240),
+])
+def test_summary_still_places_on_grid_positions_at_ordinary_tempos(tmp_path, tempo, position):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0),
+    ), tempo=tempo)
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=position),
+    ), tempo=tempo)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'section': 'Intro',
+        'left': {'bar': 1, 'beat': 1},
+        'right': {'bar': 2, 'beat': 1},
+        'text': 'Guitar, riff, Intro: before bar 1 beat 1; after bar 2 beat 1',
+    }]
+
+
 def test_summary_names_a_missing_section(tmp_path):
     left, right = _pair(
         tmp_path,
@@ -832,13 +973,6 @@ def test_summary_does_not_narrate_an_inserted_item_as_a_move(tmp_path):
     assert result['summary'] == [
         {
             'track': 'Guitar',
-            'item': 'riff',
-            'change': 'position',
-            'limit': 'item-count',
-            'text': 'Guitar, riff: before 0.0 s; after 2.0 s; item counts differ',
-        },
-        {
-            'track': 'Guitar',
             'change': 'item-count',
             'limit': 'item-count',
             'left': 1,
@@ -846,10 +980,60 @@ def test_summary_does_not_narrate_an_inserted_item_as_a_move(tmp_path):
             'text': 'Guitar item count 1 to 2; which item was inserted is not named',
         },
     ]
+    assert not any(item.get('change') == 'position' for item in result['summary'])
+    assert 'before' not in result['summary'][0]['text']
+    assert 'after' not in result['summary'][0]['text']
     assert 'bar' not in result['summary'][0]['text']
     assert 'moves' not in result['summary'][0]['text']
-    assert ' moved' not in result['summary'][1]['text']
-    assert 'bar' not in result['summary'][1]['text']
+    assert ' moved' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_narrate_a_same_name_insertion_as_a_move(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=2, iguid=_IGUID_C),
+        dict(name='solo', position=4, iguid=_IGUID_B),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='riff', position=2, iguid=_IGUID_C),
+        dict(name='solo', position=4, iguid=_IGUID_B),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'added',
+        'section': 'Intro',
+        'position': {'bar': 1, 'beat': 1},
+        'text': 'Guitar, riff added, Intro: bar 1 beat 1',
+    }]
+    assert not any(item.get('change') == 'position' for item in result['summary'])
+    assert 'before' not in result['summary'][0]['text']
+    assert 'after' not in result['summary'][0]['text']
+
+
+def test_summary_does_not_narrate_a_same_name_removal_as_a_move(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='riff', position=2, iguid=_IGUID_C),
+        dict(name='solo', position=4, iguid=_IGUID_B),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=2, iguid=_IGUID_C),
+        dict(name='solo', position=4, iguid=_IGUID_B),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'removed',
+        'section': 'Intro',
+        'position': {'bar': 1, 'beat': 1},
+        'text': 'Guitar, riff removed, Intro: bar 1 beat 1',
+    }]
+    assert not any(item.get('change') == 'position' for item in result['summary'])
+    assert 'before' not in result['summary'][0]['text']
+    assert 'after' not in result['summary'][0]['text']
 
 
 def test_summary_names_an_insert_bypass_without_a_bar(tmp_path):
@@ -1425,3 +1609,563 @@ def test_summary_does_not_state_a_length_when_sources_differ(tmp_path):
     assert 'bar' not in result['summary'][0]['text']
     assert not any(character.isdigit() for character in result['summary'][0]['text'])
     assert not (tmp_path / 'Media' / 'old.wav').exists()
+
+
+def test_summary_names_an_inserted_item_with_matching_iguid(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['identical'] is False
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[1].name'] == {
+        'path': 'tracks[0].items[1].name', 'left': 'solo', 'right': 'extra'}
+    assert found['tracks[0].items[2]']['left'] is None
+    assert found['tracks[0].items[2]']['right']['name'] == 'solo'
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'extra',
+        'change': 'added',
+        'section': 'Intro',
+        'position': {'bar': 2, 'beat': 1},
+        'text': 'Guitar, extra added, Intro: bar 2 beat 1',
+    }]
+    assert 'which item' not in result['summary'][0]['text']
+
+
+def test_summary_names_a_removed_item_with_matching_iguid(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['identical'] is False
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[1].name'] == {
+        'path': 'tracks[0].items[1].name', 'left': 'extra', 'right': 'solo'}
+    assert found['tracks[0].items[2]']['right'] is None
+    assert found['tracks[0].items[2]']['left']['name'] == 'solo'
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'extra',
+        'change': 'removed',
+        'section': 'Intro',
+        'position': {'bar': 2, 'beat': 1},
+        'text': 'Guitar, extra removed, Intro: bar 2 beat 1',
+    }]
+    assert 'which item' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('missing', ['inserted', 'matched'])
+def test_summary_counts_when_an_item_iguid_is_missing(tmp_path, missing):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right_items = [
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ]
+    del right_items[1 if missing == 'inserted' else 2]['iguid']
+    right = _guitar_project(_wave_items(*right_items))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 2,
+        'right': 3,
+        'text': 'Guitar item count 2 to 3; which item was inserted is not named',
+    }]
+    assert 'extra' not in json.dumps(result['summary'])
+
+
+def test_summary_counts_when_an_item_iguid_is_malformed(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid='{NOT-A-GUID}'),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 1,
+        'right': 2,
+        'text': 'Guitar item count 1 to 2; which item was inserted is not named',
+    }]
+    assert 'extra' not in json.dumps(result['summary'])
+
+
+def test_summary_counts_when_item_iguids_are_duplicated(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 2,
+        'right': 3,
+        'text': 'Guitar item count 2 to 3; which item was inserted is not named',
+    }]
+    assert 'extra' not in json.dumps(result['summary'])
+
+
+def test_summary_does_not_name_items_when_no_iguid_matches(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_B),
+        dict(name='extra', position=2, iguid=_IGUID_D),
+        dict(name='solo', position=4, iguid=_IGUID_E),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 2,
+        'right': 3,
+        'text': 'Guitar item count 2 to 3; which item was inserted is not named',
+    }]
+    assert 'extra' not in json.dumps(result['summary'])
+
+
+def test_summary_names_an_inserted_item_in_seconds_without_a_shared_tempo(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+    ), tempo='120 4 4')
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_B),
+    ), tempo='90 4 4')
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'extra',
+        'change': 'added',
+        'limit': 'tempo-map',
+        'text': 'Guitar, extra added: 2.0 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('change', ['added', 'removed'])
+@pytest.mark.parametrize('position', ['nan', 'inf', '-inf'])
+def test_summary_names_an_iguid_item_with_an_unreadable_position(tmp_path, change, position):
+    full = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=position, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    other = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    left, right = (other, full) if change == 'added' else (full, other)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'extra',
+        'change': change,
+        'limit': 'unreadable',
+        'text': f'Guitar, extra {change}: position could not be read',
+    }]
+    line = result['summary'][0]['text']
+    assert 'nan' not in line and 'inf' not in line and 'bar' not in line
+
+
+@pytest.mark.parametrize('tempo', ['120 4 4', '100 4 4', '1 4 4'])
+@pytest.mark.parametrize('change', ['added', 'removed'])
+def test_summary_does_not_overflow_a_bar_for_a_huge_finite_iguid_position(tmp_path, change, tempo):
+    full = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position='1e308', iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ), tempo=tempo)
+    other = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ), tempo=tempo)
+    left, right = (other, full) if change == 'added' else (full, other)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'extra',
+        'change': change,
+        'limit': 'off-grid',
+        'text': f'Guitar, extra {change}: 1e+308 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('change', ['added', 'removed'])
+@pytest.mark.parametrize('position', ['nan', 'inf'])
+def test_summary_one_sided_item_with_an_unreadable_position(tmp_path, change, position):
+    full = _guitar_project(_wave_items(
+        dict(name='riff', position=position, iguid=_IGUID_A),
+    ))
+    empty = _guitar_project('')
+    left, right = (empty, full) if change == 'added' else (full, empty)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': change,
+        'limit': 'unreadable',
+        'text': f'Guitar, riff {change}: position could not be read',
+    }]
+    line = result['summary'][0]['text']
+    assert 'nan' not in line and 'inf' not in line and 'bar' not in line
+
+
+@pytest.mark.parametrize('left_position,right_position', [
+    ('nan', '0'),
+    ('inf', '0'),
+    ('-inf', '0'),
+    ('0', 'nan'),
+    ('0', 'inf'),
+    ('0', '-inf'),
+])
+def test_summary_equal_count_item_with_an_unreadable_position(
+        tmp_path, left_position, right_position):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=left_position),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=right_position),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'unreadable',
+        'text': 'Guitar, riff: position could not be read',
+    }]
+    entry = result['summary'][0]
+    assert 'left' not in entry and 'right' not in entry and 'position' not in entry
+    line = entry['text']
+    assert 'nan' not in line and 'inf' not in line and 'bar' not in line
+
+
+def test_summary_counts_when_a_removed_item_iguid_is_malformed(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid='{NOT-A-GUID}'),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 3,
+        'right': 2,
+        'text': 'Guitar item count 3 to 2; which item was removed is not named',
+    }]
+    assert 'extra' not in json.dumps(result['summary'])
+
+
+def test_summary_counts_when_removed_item_iguids_are_duplicated(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 3,
+        'right': 2,
+        'text': 'Guitar item count 3 to 2; which item was removed is not named',
+    }]
+    assert 'extra' not in json.dumps(result['summary'])
+
+
+_LARGE_OFF_BEAT_CASES = [
+    ('100 4 4', '100000000000000.21'),
+    ('100 4 4', '100000000000002.001'),
+    ('1 4 4', '149332396332567914'),
+]
+
+
+@pytest.mark.parametrize('tempo,position', _LARGE_OFF_BEAT_CASES)
+@pytest.mark.parametrize('change', ['added', 'removed'])
+def test_summary_one_sided_large_off_beat_position_has_no_bar(
+        tmp_path, tempo, position, change):
+    full = _guitar_project(_wave_items(
+        dict(name='riff', position=position),
+    ), tempo=tempo)
+    empty = _guitar_project('', tempo=tempo)
+    left, right = (empty, full) if change == 'added' else (full, empty)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': change,
+        'limit': 'off-grid',
+        'text': (f'Guitar, riff {change}: {float(position)} s; '
+                 'musical position was not calculated'),
+    }]
+    assert 'section' not in result['summary'][0]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('tempo,position', _LARGE_OFF_BEAT_CASES)
+def test_summary_equal_count_large_off_beat_position_has_no_bar(
+        tmp_path, tempo, position):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0),
+    ), tempo=tempo)
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=position),
+    ), tempo=tempo)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'off-grid',
+        'text': (f'Guitar, riff: before 0.0 s; after {float(position)} s; '
+                 'musical position was not calculated'),
+    }]
+    entry = result['summary'][0]
+    assert 'section' not in entry and 'left' not in entry and 'right' not in entry
+    assert 'bar' not in entry['text']
+
+
+@pytest.mark.parametrize('tempo,position', _LARGE_OFF_BEAT_CASES)
+@pytest.mark.parametrize('change', ['added', 'removed'])
+def test_summary_iguid_large_off_beat_position_has_no_bar(
+        tmp_path, tempo, position, change):
+    full = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=position, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ), tempo=tempo)
+    other = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ), tempo=tempo)
+    left, right = (other, full) if change == 'added' else (full, other)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'extra',
+        'change': change,
+        'limit': 'off-grid',
+        'text': (f'Guitar, extra {change}: {float(position)} s; '
+                 'musical position was not calculated'),
+    }]
+    entry = result['summary'][0]
+    assert 'section' not in entry and 'position' not in entry
+    assert 'bar' not in entry['text']
+
+
+def test_summary_lower_magnitude_off_grid_literal_is_still_off_grid(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0),
+    ), tempo='100 4 4')
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position='100.001'),
+    ), tempo='100 4 4')
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'off-grid',
+        'text': ('Guitar, riff: before 0.0 s; after 100.001 s; '
+                 'musical position was not calculated'),
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+@pytest.mark.parametrize('seconds,bpm', [
+    (100000000000000.21, 100),
+    (100000000000002.001, 100),
+    (149332396332567914, 1),
+])
+def test_on_bar_rejects_large_finite_off_beat_positions(seconds, bpm):
+    assert preview._on_bar(seconds, bpm, 4) is None
+
+
+def test_on_bar_exact_beat_ceiling():
+    assert preview._on_bar(2 ** 52, 60, 4) == {
+        'bar': 2 ** 52 // 4 + 1, 'beat': 1}
+    assert preview._on_bar(2 ** 52 + 1, 60, 4) is None
+
+
+@pytest.mark.parametrize('seconds,bpm', [
+    (2.4, 100),
+    (2, 120),
+    (240, 1),
+])
+def test_on_bar_keeps_ordinary_bars(seconds, bpm):
+    assert preview._on_bar(seconds, bpm, 4) == {'bar': 2, 'beat': 1}
+
+
+def test_on_bar_accepts_a_position_inside_the_tolerance():
+    assert preview._on_bar(2.4000001, 100, 4) == {'bar': 2, 'beat': 1}
+
+
+def test_source_error_grows_with_magnitude():
+    assert preview._source_error(2) == 0
+    assert preview._source_error(2.0) > 0
+    assert preview._source_error(1.0e14) > preview._source_error(2.4)
+    assert (preview._source_beat_error(float('100000000000002.001'), 100)
+            > preview._source_beat_error(2.4, 100))
+    assert (preview._source_beat_error(float('100000000000002.001'), 100)
+            > preview._BEAT_TOLERANCE)
+
+
+@pytest.mark.parametrize('value', [
+    True, '100', None, float('nan'), float('inf'), float('-inf'), 10 ** 400,
+])
+def test_source_error_rejects_unusable_values(value):
+    assert preview._source_error(value) is None
+    assert preview._source_beat_error(value, 100) is None
+    assert preview._source_beat_error(2.4, value) is None
+
+
+@pytest.mark.parametrize('marker', ['nan', 'inf', '-inf'])
+def test_summary_non_finite_marker_does_not_supply_a_section(tmp_path, marker):
+    def project(position):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n'
+                f'MARKER 1 {marker} "Bad" 0\n'
+                '<TRACK\nNAME "Guitar"\n<ITEM\n'
+                f'POSITION {position}\nLENGTH 1\nNAME "riff"\n'
+                '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project(0), project(2))))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'section',
+        'text': ('Guitar, riff: before 0.0 s; after 2.0 s; '
+                 'no single section marker covers both positions'),
+    }]
+    entry = result['summary'][0]
+    assert 'section' not in entry and 'left' not in entry and 'right' not in entry
+    assert 'Bad' not in entry['text'] and 'bar' not in entry['text']
+
+
+@pytest.mark.parametrize('marker', ['nan', 'inf', '-inf'])
+@pytest.mark.parametrize('change', ['added', 'removed'])
+def test_summary_one_sided_non_finite_marker_does_not_supply_a_section(
+        tmp_path, marker, change):
+    def project(items):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n'
+                f'MARKER 1 {marker} "Bad" 0\n'
+                '<TRACK\nNAME "Guitar"\n' + items + '>\n>')
+
+    full = project(_wave_items(dict(name='riff', position=2)))
+    empty = project('')
+    left, right = (empty, full) if change == 'added' else (full, empty)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': change,
+        'limit': 'section',
+        'text': (f'Guitar, riff {change}: 2.0 s; '
+                 'no single section marker covers the position'),
+    }]
+    entry = result['summary'][0]
+    assert 'section' not in entry and 'position' not in entry
+    assert 'Bad' not in entry['text'] and 'bar' not in entry['text']
+
+
+@pytest.mark.parametrize('position', [
+    float('nan'), float('inf'), float('-inf'), True, '0', None,
+])
+def test_section_at_ignores_unusable_marker_positions(position):
+    assert preview._section_at([
+        dict(id=1, position=position, name='Bad')], 2) is None
+
+
+def test_section_at_keeps_finite_negative_marker_semantics():
+    assert preview._section_at([
+        dict(id=1, position=-1.0, name='Pickup')], 0) == 'Pickup'
+
+
+def test_summary_names_simultaneous_iguid_additions_and_removals(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, iguid=_IGUID_A),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+        dict(name='encore', position=6, iguid=_IGUID_D),
+        dict(name='outro', position=8, iguid=_IGUID_E),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [
+        {
+            'track': 'Guitar',
+            'item': 'extra',
+            'change': 'removed',
+            'section': 'Intro',
+            'position': {'bar': 2, 'beat': 1},
+            'text': 'Guitar, extra removed, Intro: bar 2 beat 1',
+        },
+        {
+            'track': 'Guitar',
+            'item': 'encore',
+            'change': 'added',
+            'section': 'Intro',
+            'position': {'bar': 4, 'beat': 1},
+            'text': 'Guitar, encore added, Intro: bar 4 beat 1',
+        },
+        {
+            'track': 'Guitar',
+            'item': 'outro',
+            'change': 'added',
+            'section': 'Intro',
+            'position': {'bar': 5, 'beat': 1},
+            'text': 'Guitar, outro added, Intro: bar 5 beat 1',
+        },
+    ]
+    assert not any(item.get('change') == 'position' for item in result['summary'])
+    assert all('before' not in item['text'] and 'after' not in item['text']
+               for item in result['summary'])
