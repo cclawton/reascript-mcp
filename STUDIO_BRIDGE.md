@@ -196,8 +196,7 @@ or longer than one line, and a shared bpm that is not finite, set `limit` to
 not rounded. If no single marker covers the position, `limit` is `section`. A
 same-named pair is not called a move when the item count differs: `limit` is
 `item-count` and no bar is stated. Missing or unequal source descriptions set
-`item-identity`. Limited entries report the observed positions in seconds instead. The added or removed item itself is not
-described. A fader, mute, whole-chain bypass or insert bypass names the track
+`item-identity`. Limited entries report the observed positions in seconds instead. A named item is described as added only when that same-named track has no items on the left. The section, bar and beat are used only when the shared x/4 rules hold; otherwise `limit` is `tempo-map`, `off-grid` or `section` and the time is in seconds. The source file is not copied, and the line does not say the item moved. A removed item, and an item on a longer list, are not described. A fader, mute, whole-chain bypass or insert bypass names the track
 and sets `limit` to `no-position`, because it is not a place in the song. An
 insert bypass also names the plugin. Offline and a state change say only what
 changed. The body is not copied. An added or removed insert is named and is

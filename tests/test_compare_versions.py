@@ -1008,3 +1008,92 @@ def test_summary_names_whole_chain_bypass_without_a_bar(tmp_path):
     dumped = json.dumps(result['summary'])
     assert secret not in dumped and 'reaeq.dylib' not in dumped
     assert 'beat' not in result['summary'][0]['text']
+
+
+def test_summary_names_an_added_item_on_a_shared_bar_without_calling_it_a_move(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 2\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[0]']['left'] is None
+    assert found['tracks[0].items[0]']['right']['name'] == 'riff'
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'added',
+        'section': 'Intro',
+        'position': {'bar': 2, 'beat': 1},
+        'text': 'Guitar, riff added, Intro: bar 2 beat 1',
+    }]
+    assert 'moved' not in result['summary'][0]['text']
+    assert 'Media/riff.wav' not in json.dumps(result['summary'])
+    assert not (tmp_path / 'Media' / 'riff.wav').exists()
+
+
+def test_summary_names_an_added_item_in_seconds_when_the_tempo_map_changes(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 90 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 2\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'added',
+        'limit': 'tempo-map',
+        'text': 'Guitar, riff added: 2.0 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+    assert 'moved' not in result['summary'][0]['text']
+
+
+def test_summary_names_an_added_off_grid_item_in_seconds(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0.25\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'added',
+        'limit': 'off-grid',
+        'text': 'Guitar, riff added: 0.25 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+
+
+def test_summary_names_an_added_item_when_no_section_covers_it(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n<TRACK\nNAME "Guitar"\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 2\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'added',
+        'limit': 'section',
+        'text': 'Guitar, riff added: 2.0 s; no single section marker covers the position',
+    }]
+    assert 'bar' not in result['summary'][0]['text']

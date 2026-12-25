@@ -1096,10 +1096,55 @@ def _mix_summary(mix):
     return lines
 
 
+def _one_sided_item_lines(track_name, items, change, markers, metre):
+    """Name an item only when the other side of this track has none.
+
+    A bar is stated only for one shared x/4 metre, an on-beat position and one
+    named marker on the side that has the item. A different tempo map names the
+    item in seconds with `tempo-map`. An off-beat position uses `off-grid`.
+    No single marker uses `section`. This is not a move.
+    """
+    lines = []
+    for item in items:
+        name = item.get('name') or ''
+        position = item.get('position')
+        if not name or position is None:
+            continue
+        entry = dict(track=track_name, item=name, change=change)
+        label = f'{track_name}, {name}'
+        if metre is None:
+            entry.update(
+                limit='tempo-map',
+                text=f'{label} {change}: {position} s; musical position was not calculated')
+            lines.append(entry)
+            continue
+        at = _on_bar(position, *metre)
+        if at is None:
+            entry.update(
+                limit='off-grid',
+                text=f'{label} {change}: {position} s; musical position was not calculated')
+            lines.append(entry)
+            continue
+        section = _section_at(markers, position)
+        if not section:
+            entry.update(
+                limit='section',
+                text=(f'{label} {change}: {position} s; '
+                      'no single section marker covers the position'))
+            lines.append(entry)
+            continue
+        entry.update(
+            section=section, position=at,
+            text=f'{label} {change}, {section}: {_place_text(at)}')
+        lines.append(entry)
+    return lines
+
+
 def _musician_summary(left, right, mix):
     """Positions observed at corresponding file-order slots. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
 
     File order is not item identity. A different item count is `item-count`, not a move.
+    A named item is added, not a move, when the left side of that track has no items.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1137,6 +1182,9 @@ def _musician_summary(left, right, mix):
             after_text = 'unknown' if after is None else f'{after} s'
             entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
             lines.append(entry)
+        if not ltrack['items'] and rtrack['items']:
+            lines.extend(_one_sided_item_lines(
+                ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1181,8 +1229,14 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     `no-position`. Offline uses that same limit and does not give a bar.
     A chain reorder names both zero-based slots and is not a bar. `state_changed`
     uses the same limit and the word state, not the plugin body. An added or
-    removed insert is named the same way. The added or removed item itself,
-    item length and tempo envelopes are not summarized.
+    removed insert is named the same way. A named item is summarized as added
+    when that same-named track has no items on the left. Its section, bar and
+    beat are stated only when both projects share one x/4 tempo, the position
+    lands on a beat, and one named marker on the side with the item covers it.
+    Otherwise `limit` is `tempo-map`, `off-grid` or `section`, the position is
+    in seconds, and no bar is invented. The source file is not copied and the
+    line is not a move. A removed item, an item on a longer list, item length
+    and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
