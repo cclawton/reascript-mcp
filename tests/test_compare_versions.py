@@ -829,15 +829,27 @@ def test_summary_does_not_narrate_an_inserted_item_as_a_move(tmp_path):
     )
     result = preview.compare_versions(str(left), str(right))
     assert any(item['path'] == 'tracks[0].items[0].position' for item in result['differences'])
-    assert result['summary'] == [{
-        'track': 'Guitar',
-        'item': 'riff',
-        'change': 'position',
-        'limit': 'item-count',
-        'text': 'Guitar, riff: before 0.0 s; after 2.0 s; item counts differ',
-    }]
+    assert result['summary'] == [
+        {
+            'track': 'Guitar',
+            'item': 'riff',
+            'change': 'position',
+            'limit': 'item-count',
+            'text': 'Guitar, riff: before 0.0 s; after 2.0 s; item counts differ',
+        },
+        {
+            'track': 'Guitar',
+            'change': 'item-count',
+            'limit': 'item-count',
+            'left': 1,
+            'right': 2,
+            'text': 'Guitar item count 1 to 2; which item was inserted is not named',
+        },
+    ]
     assert 'bar' not in result['summary'][0]['text']
     assert 'moves' not in result['summary'][0]['text']
+    assert ' moved' not in result['summary'][1]['text']
+    assert 'bar' not in result['summary'][1]['text']
 
 
 def test_summary_names_an_insert_bypass_without_a_bar(tmp_path):
@@ -1233,3 +1245,39 @@ def test_summary_does_not_guess_an_unreadable_fader(tmp_path):
     }]
     assert 'nope' not in json.dumps(result['summary'])
     assert 'bar ' not in result['summary'][0]['text']
+
+
+def test_summary_counts_a_longer_list_without_naming_the_inserted_item(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n'
+        '<ITEM\nPOSITION 2\nLENGTH 1\nNAME "extra"\n'
+        '<SOURCE WAVE\nFILE "Media/extra.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[1]']['left'] is None
+    assert found['tracks[0].items[1]']['right']['name'] == 'extra'
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'item-count',
+        'limit': 'item-count',
+        'left': 1,
+        'right': 2,
+        'text': 'Guitar item count 1 to 2; which item was inserted is not named',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert 'extra' not in dumped
+    assert 'Media/extra.wav' not in dumped
+    assert 'Media/riff.wav' not in dumped
+    assert ' moved' not in result['summary'][0]['text']
+    assert 'moves' not in result['summary'][0]['text']
+    assert 'bar' not in result['summary'][0]['text']
+    assert not (tmp_path / 'Media' / 'extra.wav').exists()

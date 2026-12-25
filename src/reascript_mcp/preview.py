@@ -1157,6 +1157,7 @@ def _musician_summary(left, right, mix):
     A named item is added, not a move, when the left side of that track has no items.
     It is removed, not a move, when the right side has no items.
     A length change with the same sources and item count is seconds, not a bar, even if the position changed.
+    A longer right-hand list, when the left side still has items, states both counts and does not name the inserted item.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1206,7 +1207,15 @@ def _musician_summary(left, right, mix):
                     track=ltrack['name'], item=litem['name'], change='length', limit='duration',
                     text=(f"{label} length {litem['length']} s to {ritem['length']} s; "
                           'this is a duration, not a bar')))
-        if not ltrack['items'] and rtrack['items']:
+        if (ltrack['items'] and rtrack['items']
+                and len(rtrack['items']) > len(ltrack['items'])):
+            left_n, right_n = len(ltrack['items']), len(rtrack['items'])
+            lines.append(dict(
+                track=ltrack['name'], change='item-count', limit='item-count',
+                left=left_n, right=right_n,
+                text=(f"{ltrack['name']} item count {left_n} to {right_n}; "
+                      'which item was inserted is not named')))
+        elif not ltrack['items'] and rtrack['items']:
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
         elif ltrack['items'] and not rtrack['items']:
@@ -1269,7 +1278,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     source description reports a changed length in seconds, whether or not the
     position changed. `limit` is `duration`. That line is not a bar and not a move.
     Unequal sources, a different item count, or a missing
-    length do not get that line. An item on a longer list and tempo envelopes
+    length do not get that line. When the right side has more items and the left
+    side of that same-named track still has some, the summary states both counts
+    and does not name which item was inserted. That line is not a move and not a
+    bar. A longer left-hand list is not given that sentence. Tempo envelopes
     are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
