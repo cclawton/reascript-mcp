@@ -1167,6 +1167,7 @@ def _musician_summary(left, right, mix):
     A named item is added, not a move, when the left side of that track has no items.
     It is removed, not a move, when the right side has no items.
     A length change with the same sources and item count is seconds, not a bar, even if the position changed.
+    A missing or unusable length in that same case says it could not be read and states no number.
     A longer list, when the other side still has items, states both counts and does not name the inserted or removed item.
     """
     metre = (_quarter_metre(left['tempo'])
@@ -1211,12 +1212,16 @@ def _musician_summary(left, right, mix):
                     lines.append(entry)
             if (len(ltrack['items']) == len(rtrack['items'])
                     and litem['sources'] and litem['sources'] == ritem['sources']
-                    and _known_length(litem['length']) and _known_length(ritem['length'])
                     and litem['length'] != ritem['length']):
-                lines.append(dict(
-                    track=ltrack['name'], item=litem['name'], change='length', limit='duration',
-                    text=(f"{label} length {litem['length']} s to {ritem['length']} s; "
-                          'this is a duration, not a bar')))
+                if _known_length(litem['length']) and _known_length(ritem['length']):
+                    lines.append(dict(
+                        track=ltrack['name'], item=litem['name'], change='length', limit='duration',
+                        text=(f"{label} length {litem['length']} s to {ritem['length']} s; "
+                              'this is a duration, not a bar')))
+                else:
+                    lines.append(dict(
+                        track=ltrack['name'], item=litem['name'], change='length', limit='unreadable',
+                        text=(f'{label} length could not be read; this is a duration, not a bar')))
         if (ltrack['items'] and rtrack['items']
                 and len(ltrack['items']) != len(rtrack['items'])):
             left_n, right_n = len(ltrack['items']), len(rtrack['items'])
@@ -1291,8 +1296,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     line is not a move. A same-named pair with the same item count and the same
     source description reports a changed length in seconds, whether or not the
     position changed. `limit` is `duration`. That line is not a bar and not a move.
-    Unequal sources, a different item count, or a missing
-    length do not get that line. When both sides of a same-named track still have
+    A missing, non-finite or negative length in that same case is named with
+    `limit` `unreadable` and no number. Unequal sources or a different item count
+    do not get a length line. When both sides of a same-named track still have
     items and the counts differ, the summary states both counts and does not
     name which item was inserted or removed. That line is not a move and not a
     bar. Tempo envelopes are not summarized.

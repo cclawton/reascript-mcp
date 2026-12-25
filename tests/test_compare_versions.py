@@ -1367,3 +1367,32 @@ def test_summary_names_an_unreadable_mute_without_a_number(tmp_path):
     assert 'nope' not in dumped
     assert 'bar ' not in result['summary'][0]['text']
     assert not any(character.isdigit() for character in result['summary'][0]['text'])
+
+
+def test_summary_names_a_missing_length_without_a_number(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[0].length']['left'] == 1.0
+    assert found['tracks[0].items[0].length']['right'] is None
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'length',
+        'limit': 'unreadable',
+        'text': 'Guitar, riff length could not be read; this is a duration, not a bar',
+    }]
+    assert 'Media/riff.wav' not in json.dumps(result['summary'])
+    assert 'bar ' not in result['summary'][0]['text']
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
+    assert not (tmp_path / 'Media' / 'riff.wav').exists()

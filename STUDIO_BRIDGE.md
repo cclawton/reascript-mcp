@@ -201,7 +201,7 @@ and sets `limit` to `no-position`, because it is not a place in the song. An unr
 insert bypass also names the plugin. Offline and a state change say only what
 changed. The body is not copied. An added or removed insert is named and is
 not given a bar.
-A chain reorder gives both zero-based slots and is not a bar. A length change is stated in seconds, with `limit` `duration`, when the same-named pair keeps the same item count and the same source description, whether or not the position changed. It is not turned into bars or beats. A different count, unequal sources or a missing length is not given that sentence. Tempo envelopes are not in `summary`.
+A chain reorder gives both zero-based slots and is not a bar. A length change is stated in seconds, with `limit` `duration`, when the same-named pair keeps the same item count and the same source description, whether or not the position changed. It is not turned into bars or beats. A different count or unequal sources are not given a length sentence. A missing, non-finite or negative length, when the count and sources still match, says the length could not be read, with `limit` `unreadable`, and states no number. Tempo envelopes are not in `summary`.
 
 ## Restore a checkpoint into a new folder
 
