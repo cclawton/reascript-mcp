@@ -1024,7 +1024,8 @@ def _mix_summary(mix):
     One-sided fader or mute values stay in the mix report. Whole-chain bypass,
     an insert bypass with both sides known, `state_changed`, offline, a chain
     reorder, or an added or removed insert is summarized. The plugin body is
-    not copied. A one-sided chain slot is not called a reorder.
+    not copied. A one-sided chain slot is not called a reorder. An unreadable
+    fader and mute together are named `level-mute` with no number and no bar.
     """
     lines = []
     for track in mix['tracks']:
@@ -1035,6 +1036,10 @@ def _mix_summary(mix):
             lines.append(dict(
                 track=name, change='level', limit='unreadable',
                 text=f'{name} level could not be read; this is the track fader, not a bar'))
+        elif track.get('limit') == 'level-mute':
+            lines.append(dict(
+                track=name, change='level-mute', limit='level-mute',
+                text=f'{name} level and mute could not be read; this is not a bar'))
         level = track.get('level')
         if isinstance(level, dict) and None not in (level.get('left'), level.get('right')):
             if level['left'] != level['right']:
@@ -1261,7 +1266,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     and no single marker sets `section`. Those cases do not invent a bar. A
     changed fader or mute names the track and sets `limit` to `no-position`.
     An unreadable fader names the track, sets `limit` to `unreadable`, and does
-    not invent a number or a bar. Whole-chain bypass names the track with
+    not invent a number or a bar. When the fader and the mute are both
+    unreadable, the line is named `level-mute` and still states no number and
+    no bar. Whole-chain bypass names the track with
     `no-position` and does not name a bar. An insert bypass
     with both sides known names the track and plugin and sets `limit` to
     `no-position`. Offline uses that same limit and does not give a bar.

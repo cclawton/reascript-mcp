@@ -1281,3 +1281,28 @@ def test_summary_counts_a_longer_list_without_naming_the_inserted_item(tmp_path)
     assert 'moves' not in result['summary'][0]['text']
     assert 'bar' not in result['summary'][0]['text']
     assert not (tmp_path / 'Media' / 'extra.wav').exists()
+
+
+def test_summary_names_level_mute_without_a_number(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\nMUTESOLO 0 0 0\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nVOLPAN nope\nMUTESOLO nope\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = result['mix']['tracks'][0]
+    assert found['limit'] == 'level-mute'
+    assert 'level' not in found
+    assert 'mute' not in found
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'level-mute',
+        'limit': 'level-mute',
+        'text': 'Guitar level and mute could not be read; this is not a bar',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert 'nope' not in dumped
+    assert 'bar ' not in result['summary'][0]['text']
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
