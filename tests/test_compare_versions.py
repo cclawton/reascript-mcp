@@ -1148,3 +1148,33 @@ def test_summary_names_a_removed_item_in_seconds_when_the_tempo_map_changes(tmp_
     assert 'bar' not in result['summary'][0]['text']
     assert ' moved' not in result['summary'][0]['text']
     assert 'moves' not in result['summary'][0]['text']
+
+
+def test_summary_names_an_item_length_in_seconds_without_a_bar(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 2\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    found = {item['path']: item for item in result['differences']}
+    assert found['tracks[0].items[0].length'] == {
+        'path': 'tracks[0].items[0].length', 'left': 1.0, 'right': 2.0,
+    }
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'length',
+        'limit': 'duration',
+        'text': 'Guitar, riff length 1.0 s to 2.0 s; this is a duration, not a bar',
+    }]
+    assert 'bar ' not in result['summary'][0]['text']
+    assert ' moved' not in result['summary'][0]['text']
+    assert 'Media/riff.wav' not in json.dumps(result['summary'])
+    assert not (tmp_path / 'Media' / 'riff.wav').exists()

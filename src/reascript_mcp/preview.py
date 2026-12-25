@@ -1012,6 +1012,12 @@ def _plain_number(value):
     return format(value, 'g')
 
 
+def _known_length(value):
+    """A finite duration in seconds. Missing or unusable lengths are not guessed."""
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and value >= 0)
+
+
 def _mix_summary(mix):
     """Fader, mute, whole-chain bypass, insert bypass, offline, order, state and an added or removed insert have no bar.
 
@@ -1146,6 +1152,7 @@ def _musician_summary(left, right, mix):
     File order is not item identity. A different item count is `item-count`, not a move.
     A named item is added, not a move, when the left side of that track has no items.
     It is removed, not a move, when the right side has no items.
+    A length change at the same position, with the same sources and item count, is seconds, not a bar.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1155,34 +1162,43 @@ def _musician_summary(left, right, mix):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
             continue
         for litem, ritem in zip(ltrack['items'], rtrack['items']):
-            if litem['position'] == ritem['position'] or litem['name'] != ritem['name'] or not litem['name']:
+            if litem['name'] != ritem['name'] or not litem['name']:
                 continue
-            entry = dict(track=ltrack['name'], item=litem['name'], change='position')
-            before, after = litem['position'], ritem['position']
             label = f"{ltrack['name']}, {litem['name']}"
-            if len(ltrack['items']) != len(rtrack['items']):
-                limit, reason = 'item-count', 'item counts differ'
-            elif not litem['sources'] or litem['sources'] != ritem['sources']:
-                limit, reason = 'item-identity', 'item identity is uncertain'
-            elif metre is None:
-                limit, reason = 'tempo-map', 'musical position was not calculated'
-            else:
-                left_at, right_at = _on_bar(before, *metre), _on_bar(after, *metre)
-                if left_at is None or right_at is None:
-                    limit, reason = 'off-grid', 'musical position was not calculated'
+            if litem['position'] != ritem['position']:
+                entry = dict(track=ltrack['name'], item=litem['name'], change='position')
+                before, after = litem['position'], ritem['position']
+                if len(ltrack['items']) != len(rtrack['items']):
+                    limit, reason = 'item-count', 'item counts differ'
+                elif not litem['sources'] or litem['sources'] != ritem['sources']:
+                    limit, reason = 'item-identity', 'item identity is uncertain'
+                elif metre is None:
+                    limit, reason = 'tempo-map', 'musical position was not calculated'
                 else:
-                    section = _section_at(left['markers'], before)
-                    if section and section == _section_at(right['markers'], after):
-                        entry.update(section=section, left=left_at, right=right_at,
-                                     text=f"{label}, {section}: before {_place_text(left_at)}; "
-                                          f"after {_place_text(right_at)}")
-                        lines.append(entry)
-                        continue
-                    limit, reason = 'section', 'no single section marker covers both positions'
-            before_text = 'unknown' if before is None else f'{before} s'
-            after_text = 'unknown' if after is None else f'{after} s'
-            entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
-            lines.append(entry)
+                    left_at, right_at = _on_bar(before, *metre), _on_bar(after, *metre)
+                    if left_at is None or right_at is None:
+                        limit, reason = 'off-grid', 'musical position was not calculated'
+                    else:
+                        section = _section_at(left['markers'], before)
+                        if section and section == _section_at(right['markers'], after):
+                            entry.update(section=section, left=left_at, right=right_at,
+                                         text=f"{label}, {section}: before {_place_text(left_at)}; "
+                                              f"after {_place_text(right_at)}")
+                            lines.append(entry)
+                            continue
+                        limit, reason = 'section', 'no single section marker covers both positions'
+                before_text = 'unknown' if before is None else f'{before} s'
+                after_text = 'unknown' if after is None else f'{after} s'
+                entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
+                lines.append(entry)
+            elif (len(ltrack['items']) == len(rtrack['items'])
+                    and litem['sources'] and litem['sources'] == ritem['sources']
+                    and _known_length(litem['length']) and _known_length(ritem['length'])
+                    and litem['length'] != ritem['length']):
+                lines.append(dict(
+                    track=ltrack['name'], item=litem['name'], change='length', limit='duration',
+                    text=(f"{label} length {litem['length']} s to {ritem['length']} s; "
+                          'this is a duration, not a bar')))
         if not ltrack['items'] and rtrack['items']:
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
@@ -1240,8 +1256,12 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     lands on a beat, and one named marker on the side with the item covers it.
     Otherwise `limit` is `tempo-map`, `off-grid` or `section`, the position is
     in seconds, and no bar is invented. The source file is not copied and the
-    line is not a move. An item on a longer list, item length
-    and tempo envelopes are not summarized.
+    line is not a move. A same-named pair with the same item count, the same
+    position and the same source description reports a changed length in
+    seconds. `limit` is `duration`. That line is not a bar and not a move.
+    Unequal sources, a different position, a different item count, or a missing
+    length do not get that line. An item on a longer list and tempo envelopes
+    are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
