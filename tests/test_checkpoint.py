@@ -191,6 +191,48 @@ def test_checkpoint_cleanup_preserves_foreign_entries(tmp_path, monkeypatch, swa
     assert (out / ('extra' if swap == 'extra' else 'Media/one.wav')).read_bytes() == b'keep'
 
 
+@pytest.mark.parametrize('operation', ['checkpoint', 'restore'])
+def test_keyboard_interrupt_rolls_back_copy(tmp_path, monkeypatch, operation):
+    src, media, out = _song(tmp_path)
+    if operation == 'restore':
+        preview.checkpoint_song(str(src), str(out), True)
+        target = tmp_path / 'restored'
+    else:
+        target = out
+
+    def interrupt(source, dest):
+        dest.write(source.read())
+        raise KeyboardInterrupt()
+
+    monkeypatch.setattr(shutil, 'copyfileobj', interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        if operation == 'checkpoint':
+            preview.checkpoint_song(str(src), str(target), True)
+        else:
+            preview.restore_version(str(out), str(target), True)
+    assert not target.exists()
+    assert media.read_bytes() == b'first take'
+    if operation == 'restore':
+        assert (out / 'Media/one.wav').read_bytes() == b'first take'
+
+
+def test_setup_interrupt_warns_if_new_directory_may_remain(tmp_path, monkeypatch):
+    src, _, out = _song(tmp_path)
+    original_stat = preview.os.stat
+
+    def interrupt(path, *args, **kwargs):
+        result = original_stat(path, *args, **kwargs)
+        if path == out.name and kwargs.get('dir_fd') is not None:
+            raise KeyboardInterrupt()
+        return result
+
+    monkeypatch.setattr(preview.os, 'stat', interrupt)
+    with pytest.raises(OSError, match='Incomplete directory.*archive') as error:
+        preview.checkpoint_song(str(src), str(out), True)
+    assert isinstance(error.value.__cause__, KeyboardInterrupt)
+    assert out.is_dir()
+
+
 def test_interrupted_checkpoint_removes_the_new_directory(tmp_path, monkeypatch):
     src, media, out = _song(tmp_path)
     sibling = tmp_path / 'keep.txt'

@@ -185,15 +185,18 @@ same track. Input FX, take FX and item FX are not compared. An unreadable
 level, mute or bypass sets a limit instead of a guessed value.
 
 `summary` is a separate list of short sentences. It does not remove `differences`
-or `mix`. An item that moves is given a track, item name, section, bar and beat
+or `mix`. Same-named items in corresponding file-order slots get before/after positions,
+not a claim that one item moved. Matching source descriptions do not establish
+identity. The summary names the section, bar and beat
 only when both files share one `TEMPO` line whose third field is `4`, both
 positions land on a beat, and the same single named marker covers each position.
-Bar 1 beat 1 is the start. A tempo map that is missing, different on each side,
+Bar 1 beat 1 is the start. A tempo envelope on either side, a tempo map that is missing, different on each side,
 or longer than one line, and a shared bpm that is not finite, set `limit` to
 `tempo-map` and state no bar. A position between beats sets `off-grid` and is
 not rounded. If no single marker covers the position, `limit` is `section`. A
 same-named pair is not called a move when the item count differs: `limit` is
-`item-count` and no bar is stated. The added or removed item itself is not
+`item-count` and no bar is stated. Missing or unequal source descriptions set
+`item-identity`. Limited entries report the observed positions in seconds instead. The added or removed item itself is not
 described. A fader, mute, whole-chain bypass or insert bypass names the track
 and sets `limit` to `no-position`, because it is not a place in the song. An
 insert bypass also names the plugin. Offline and a state change say only what

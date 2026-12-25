@@ -463,6 +463,7 @@ def _arrangement(raw):
     midi = None
     midi_seen = 0
     tempo, markers = [], []
+    tempo_envelope = False
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
         line = line.strip()
@@ -481,6 +482,8 @@ def _arrangement(raw):
                 raise ValueError(error)
             if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
                 raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
+            if tag == 'TEMPOENVEX':
+                tempo_envelope = True
             if tag == 'TRACK':
                 track_stack.append(dict(name='', items=[]))
                 tracks.append(track_stack[-1])
@@ -575,7 +578,7 @@ def _arrangement(raw):
             item['mute'] = _whole_number(rest.split(maxsplit=1)[0])
     if not closed:
         raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
-    return dict(tempo=tempo, markers=markers, tracks=tracks)
+    return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers, tracks=tracks)
 
 
 def _replace(path, left, right, diffs):
@@ -917,7 +920,17 @@ def _one_track(item, change):
     if item['fx_limit']:
         entry['fx_limit'] = item['fx_limit']
     elif item['fx']:
-        entry['fx'] = [dict(name=plugin['name'], change=change) for plugin in item['fx']]
+        plugins = item['fx']
+        unique_ids = _unique(plugins, lambda plugin: plugin.get('fxid'))
+        _, endpoints, conflicts = _classify(
+            plugins if change == 'removed' else [],
+            plugins if change == 'added' else [], 'fxid', _fx_sig)
+        definite = [(plugin, side) for plugin, side in endpoints
+                    if not plugin.get('fxid') or plugin['fxid'] in unique_ids]
+        if conflicts or len(definite) != len(endpoints):
+            entry['fx_limit'] = 'ambiguous-identity'
+        if definite:
+            entry['fx'] = [_endpoint(plugin, side) for plugin, side in definite]
     return entry
 
 
@@ -1084,11 +1097,13 @@ def _mix_summary(mix):
 
 
 def _musician_summary(left, right, mix):
-    """Item moves. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
+    """Positions observed at corresponding file-order slots. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
 
     File order is not item identity. A different item count is `item-count`, not a move.
     """
-    metre = _quarter_metre(left['tempo']) if left['tempo'] == right['tempo'] else None
+    metre = (_quarter_metre(left['tempo'])
+             if left['tempo'] == right['tempo']
+             and not left['tempo_envelope'] and not right['tempo_envelope'] else None)
     lines = []
     for ltrack, rtrack in zip(left['tracks'], right['tracks']):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
@@ -1097,42 +1112,31 @@ def _musician_summary(left, right, mix):
             if litem['position'] == ritem['position'] or litem['name'] != ritem['name'] or not litem['name']:
                 continue
             entry = dict(track=ltrack['name'], item=litem['name'], change='position')
+            before, after = litem['position'], ritem['position']
+            label = f"{ltrack['name']}, {litem['name']}"
             if len(ltrack['items']) != len(rtrack['items']):
-                entry['limit'] = 'item-count'
-                entry['text'] = (
-                    f"{ltrack['name']}, {litem['name']}; an item was added or removed, "
-                    'so this was not called a move')
-                lines.append(entry)
-                continue
-            placed = None
-            if metre is not None:
-                bpm, beats_per_bar = metre
-                left_at = _on_bar(litem['position'], bpm, beats_per_bar)
-                right_at = _on_bar(ritem['position'], bpm, beats_per_bar)
-                section = _section_at(left['markers'], litem['position'])
-                if (left_at is not None and right_at is not None and section
-                        and section == _section_at(right['markers'], ritem['position'])):
-                    placed = section, left_at, right_at
-            if placed is None and metre is None:
-                entry['limit'] = 'tempo-map'
-                entry['text'] = f"{ltrack['name']}, {litem['name']} moves; musical position was not calculated"
-                lines.append(entry)
-            elif placed is None:
-                entry['limit'] = 'off-grid' if left_at is None or right_at is None else 'section'
-                if entry['limit'] == 'section':
-                    entry['text'] = (
-                        f"{ltrack['name']}, {litem['name']} moves; "
-                        'no single section marker covers the position')
-                else:
-                    entry['text'] = f"{ltrack['name']}, {litem['name']} moves; musical position was not calculated"
-                lines.append(entry)
+                limit, reason = 'item-count', 'item counts differ'
+            elif not litem['sources'] or litem['sources'] != ritem['sources']:
+                limit, reason = 'item-identity', 'item identity is uncertain'
+            elif metre is None:
+                limit, reason = 'tempo-map', 'musical position was not calculated'
             else:
-                section, left_at, right_at = placed
-                entry.update(
-                    section=section, left=left_at, right=right_at,
-                    text=(f"{ltrack['name']}, {litem['name']}, {section}: "
-                          f"{_place_text(left_at)} moves to {_place_text(right_at)}"))
-                lines.append(entry)
+                left_at, right_at = _on_bar(before, *metre), _on_bar(after, *metre)
+                if left_at is None or right_at is None:
+                    limit, reason = 'off-grid', 'musical position was not calculated'
+                else:
+                    section = _section_at(left['markers'], before)
+                    if section and section == _section_at(right['markers'], after):
+                        entry.update(section=section, left=left_at, right=right_at,
+                                     text=f"{label}, {section}: before {_place_text(left_at)}; "
+                                          f"after {_place_text(right_at)}")
+                        lines.append(entry)
+                        continue
+                    limit, reason = 'section', 'no single section marker covers both positions'
+            before_text = 'unknown' if before is None else f'{before} s'
+            after_text = 'unknown' if after is None else f'{after} s'
+            entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
+            lines.append(entry)
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1157,15 +1161,18 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     emitted. `FXID` and `FLOATPOS` may follow the plugin block. `FXID` is identity.
     `PARMENV`, `COMMENT` and `WAK` belong to that plugin's state and are not
     returned. Duplicate names without an id set `ambiguous-identity` and are
-    not paired. A track or plugin present on only one side is added or removed.
+    not paired. On one-sided tracks, duplicate FX IDs are also ambiguous.
+    A track or plugin present on only one side is added or removed.
     A missing VOLPAN is unity, a missing MUTESOLO is unmuted, and
     a missing BYPASS or FX flag is not bypassed. Pan and solo are not compared.
-    `summary` does not replace `differences` or `mix`. An item move names the
+    `summary` does not replace `differences` or `mix`. Before/after positions name the
     track, item, section, bar and beat only when both projects share one TEMPO
     line (bpm, beats per bar, denominator 4), both positions land on a beat, and
-    one named marker covers each position. That pairing is file order. When the
+    one named marker covers each position. File-order pairing does not establish identity or movement. When the
     item count differs, `limit` is `item-count` and the change is not called a
-    move or given a bar. A different tempo map, or a shared bpm that is not
+    move or given a bar. Missing or differing source descriptions instead set
+    `item-identity`; matching descriptions do not prove identity or media equality.
+    A tempo envelope on either side, a different tempo map, or a shared bpm that is not
     finite, sets `limit` to `tempo-map`. An off-beat position sets `off-grid`,
     and no single marker sets `section`. Those cases do not invent a bar. A
     changed fader or mute names the track and sets `limit` to `no-position`.
@@ -1224,21 +1231,30 @@ def _discard_created(parent, name, root):
 
 def _copy_into_new(parent, name, write):
     """Keep the new directory pinned through publication and rollback."""
-    os.mkdir(name, 0o700, dir_fd=parent)
-    created = os.stat(name, dir_fd=parent, follow_symlinks=False)
-    with _directory(Path(name), parent) as fd:
-        if not os.path.samestat(created, os.fstat(fd)):
-            raise OSError(f'Copy destination changed: {name}')
-        root = _CopyRoot(fd)
-        try:
-            write(root)
-            _check_entry(parent, name, created)
-        except Exception as original:
+    ready = False
+    made = False
+    try:
+        os.mkdir(name, 0o700, dir_fd=parent)
+        made = True
+        created = os.stat(name, dir_fd=parent, follow_symlinks=False)
+        with _directory(Path(name), parent) as fd:
+            if not os.path.samestat(created, os.fstat(fd)):
+                raise OSError(f'Copy destination changed: {name}')
+            root = _CopyRoot(fd)
+            ready = True
             try:
-                _discard_created(parent, name, root)
-            except Exception as cleanup:
-                raise OSError(f'Incomplete directory remains: {name}: {cleanup}') from original
-            raise
+                write(root)
+                _check_entry(parent, name, created)
+            except BaseException as original:
+                try:
+                    _discard_created(parent, name, root)
+                except BaseException as cleanup:
+                    raise OSError(f'Incomplete directory remains: {name}: {cleanup}') from original
+                raise
+    except BaseException as original:
+        if not ready and not (isinstance(original, FileExistsError) and not made):
+            raise OSError(f'Incomplete directory may remain: {name}; setup interrupted') from original
+        raise
 
 
 def checkpoint_song(project_path: str, output_dir: str, execute: bool = False) -> dict:

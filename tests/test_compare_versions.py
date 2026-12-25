@@ -328,6 +328,34 @@ def _duplicate_project(kind, ids):
     return '<REAPER_PROJECT 0.1\n' + body + '>'
 
 
+@pytest.mark.parametrize('change', ['added', 'removed'])
+@pytest.mark.parametrize('different_names', [False, True])
+def test_one_sided_track_duplicate_fx_ids_are_ambiguous(tmp_path, change, different_names):
+    full = _duplicate_project('fx', [1, 1, 2])
+    if different_names:
+        full = full.replace('<VST "A"', '<VST "B"', 1)
+    empty = '<REAPER_PROJECT 0.1\n>'
+    sides = (empty, full) if change == 'added' else (full, empty)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, *sides)))
+    track, = result['mix']['tracks']
+    assert track['change'] == change
+    assert track['fx_limit'] == 'ambiguous-identity'
+    assert [fx['order']['left' if change == 'removed' else 'right']
+            for fx in track.get('fx', [])] == [2]
+    assert 'PRIVATE' not in json.dumps(result)
+
+
+@pytest.mark.parametrize('change', ['added', 'removed'])
+def test_one_sided_track_duplicate_fx_id_does_not_make_idless_name_unique(tmp_path, change):
+    full = _duplicate_project('fx', [1, 1, None])
+    empty = '<REAPER_PROJECT 0.1\n>'
+    sides = (empty, full) if change == 'added' else (full, empty)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, *sides)))
+    track, = result['mix']['tracks']
+    assert track['fx_limit'] == 'ambiguous-identity'
+    assert not track.get('fx')
+
+
 @pytest.mark.parametrize('kind', ['track', 'fx'])
 @pytest.mark.parametrize('change', ['added', 'removed'])
 @pytest.mark.parametrize('ids, expected', [((1, 2), [0, 1]), ((1, None), [0]), ((1, 2, 2), [0])])
@@ -617,6 +645,37 @@ def test_compare_tool_through_mcp(tmp_path):
     asyncio.run(exercise())
 
 
+def test_summary_reports_positions_for_different_embedded_midi_in_same_slot(tmp_path):
+    def project(position, velocity):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+                '<TRACK\nNAME "Keys"\n<ITEM\nNAME "clip"\n'
+                f'POSITION {position}\nLENGTH 1\n<SOURCE MIDI\nHASDATA 1 960 QN\n'
+                f'E 0 90 3c {velocity}\nE 120 80 3c 00\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project(0, '40'), project(2, '60'))))
+    assert any('notes' in diff['path'] for diff in result['differences'])
+    entry, = result['summary']
+    assert entry['text'] == 'Keys, clip, Intro: before bar 1 beat 1; after bar 2 beat 1'
+
+
+def test_summary_does_not_call_replaced_media_a_move(tmp_path):
+    def project(filename, position):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+                '<TRACK\nNAME "Guitar"\n<ITEM\n'
+                f'POSITION {position}\nLENGTH 1\nNAME "riff"\n'
+                f'<SOURCE WAVE\nFILE "{filename}"\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project('old.wav', 0), project('new.wav', 2))))
+    assert result['summary'] == [{
+        'track': 'Guitar', 'item': 'riff', 'change': 'position',
+        'limit': 'item-identity',
+        'text': 'Guitar, riff: before 0.0 s; after 2.0 s; item identity is uncertain',
+    }]
+    assert not (tmp_path / 'old.wav').exists()
+
+
 def test_summary_places_an_item_on_a_shared_bar(tmp_path):
     left, right = _pair(
         tmp_path,
@@ -639,8 +698,25 @@ def test_summary_places_an_item_on_a_shared_bar(tmp_path):
         'change': 'position',
         'left': {'bar': 1, 'beat': 1},
         'right': {'bar': 2, 'beat': 1},
-        'text': 'Guitar, riff, Intro: bar 1 beat 1 moves to bar 2 beat 1',
+        'text': 'Guitar, riff, Intro: before bar 1 beat 1; after bar 2 beat 1',
     }]
+
+
+@pytest.mark.parametrize('sides', [(True, True), (True, False), (False, True)])
+@pytest.mark.parametrize('points', ['', 'PT 0 120 1\nPT 1 60 1\n'])
+def test_summary_never_guesses_bars_with_tempo_envelope(tmp_path, sides, points):
+    def project(position, envelope):
+        chunk = f'<TEMPOENVEX\n{points}>\n' if envelope else ''
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n' + chunk +
+                'MARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\n'
+                f'POSITION {position}\nLENGTH 1\nNAME "riff"\n'
+                '<SOURCE WAVE\nFILE "riff.wav"\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project(0, sides[0]), project(2, sides[1]))))
+    entry, = result['summary']
+    assert entry['limit'] == 'tempo-map'
+    assert 'left' not in entry and 'right' not in entry and 'bar' not in entry['text']
 
 
 def test_summary_does_not_guess_a_bar_when_the_tempo_map_changes(tmp_path):
@@ -656,7 +732,7 @@ def test_summary_does_not_guess_a_bar_when_the_tempo_map_changes(tmp_path):
         'item': 'riff',
         'change': 'position',
         'limit': 'tempo-map',
-        'text': 'Guitar, riff moves; musical position was not calculated',
+        'text': 'Guitar, riff: before 0.0 s; after 3.5 s; musical position was not calculated',
     }]
     assert 'bar' not in result['summary'][0]['text']
 
@@ -673,7 +749,7 @@ def test_summary_does_not_round_an_off_grid_position(tmp_path):
         'item': 'riff',
         'change': 'position',
         'limit': 'off-grid',
-        'text': 'Guitar, riff moves; musical position was not calculated',
+        'text': 'Guitar, riff: before 0.0 s; after 0.25 s; musical position was not calculated',
     }]
     assert 'bar' not in result['summary'][0]['text']
 
@@ -690,7 +766,7 @@ def test_summary_names_a_missing_section(tmp_path):
         'item': 'riff',
         'change': 'position',
         'limit': 'section',
-        'text': 'Guitar, riff moves; no single section marker covers the position',
+        'text': 'Guitar, riff: before 0.0 s; after 2.0 s; no single section marker covers both positions',
     }]
     assert 'bar' not in result['summary'][0]['text']
 
@@ -732,7 +808,7 @@ def test_summary_does_not_guess_a_bar_for_an_infinite_tempo(tmp_path):
         'item': 'riff',
         'change': 'position',
         'limit': 'tempo-map',
-        'text': 'Guitar, riff moves; musical position was not calculated',
+        'text': 'Guitar, riff: before 0.0 s; after 3.5 s; musical position was not calculated',
     }]
     assert 'bar' not in result['summary'][0]['text']
 
@@ -758,7 +834,7 @@ def test_summary_does_not_narrate_an_inserted_item_as_a_move(tmp_path):
         'item': 'riff',
         'change': 'position',
         'limit': 'item-count',
-        'text': 'Guitar, riff; an item was added or removed, so this was not called a move',
+        'text': 'Guitar, riff: before 0.0 s; after 2.0 s; item counts differ',
     }]
     assert 'bar' not in result['summary'][0]['text']
     assert 'moves' not in result['summary'][0]['text']
