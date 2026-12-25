@@ -1212,3 +1212,24 @@ def test_summary_names_a_length_and_a_position_without_turning_length_into_a_bar
         },
     ]
     assert 'bar ' not in result['summary'][1]['text']
+
+
+def test_summary_does_not_guess_an_unreadable_fader(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nVOLPAN 1 0 -1 -1 1\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\nVOLPAN nope\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['mix']['tracks'][0]['limit'] == 'level'
+    assert 'level' not in result['mix']['tracks'][0]
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'change': 'level',
+        'limit': 'unreadable',
+        'text': 'Guitar level could not be read; this is the track fader, not a bar',
+    }]
+    assert 'nope' not in json.dumps(result['summary'])
+    assert 'bar ' not in result['summary'][0]['text']

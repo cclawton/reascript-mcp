@@ -1031,6 +1031,10 @@ def _mix_summary(mix):
         name = track.get('name') or ''
         if not name:
             continue
+        if track.get('limit') == 'level':
+            lines.append(dict(
+                track=name, change='level', limit='unreadable',
+                text=f'{name} level could not be read; this is the track fader, not a bar'))
         level = track.get('level')
         if isinstance(level, dict) and None not in (level.get('left'), level.get('right')):
             if level['left'] != level['right']:
@@ -1247,7 +1251,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     finite, sets `limit` to `tempo-map`. An off-beat position sets `off-grid`,
     and no single marker sets `section`. Those cases do not invent a bar. A
     changed fader or mute names the track and sets `limit` to `no-position`.
-    Whole-chain bypass does the same and does not name a bar. An insert bypass
+    An unreadable fader names the track, sets `limit` to `unreadable`, and does
+    not invent a number or a bar. Whole-chain bypass names the track with
+    `no-position` and does not name a bar. An insert bypass
     with both sides known names the track and plugin and sets `limit` to
     `no-position`. Offline uses that same limit and does not give a bar.
     A chain reorder names both zero-based slots and is not a bar. `state_changed`
