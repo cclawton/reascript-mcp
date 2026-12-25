@@ -187,23 +187,26 @@ level, mute or bypass sets a limit instead of a guessed value.
 `summary` is a separate list of short sentences. It does not remove `differences`
 or `mix`. Same-named items in corresponding file-order slots get before/after positions,
 not a claim that one item moved. Matching source descriptions do not establish
-identity. The summary names the section, bar and beat
-only when both files share one `TEMPO` line whose third field is `4`, both
-positions land on a beat, and the same single named marker covers each position.
-Bar 1 beat 1 is the start. A tempo envelope on either side, a tempo map that is missing, different on each side,
+identity. Beat positions are checked with exact rational arithmetic, and an
+on-grid claim also requires the source rounding uncertainty of position and
+tempo to fit inside the 1e-6 beat tolerance, so a large finite position is not
+rounded onto a beat. The summary names the section, bar and beat only when both
+files share one `TEMPO` line whose third field is `4`,
+both positions land on a beat, and the same single named marker with a finite
+numeric position covers each position. A `nan`, `inf` or `-inf` marker cannot
+supply a section. Bar 1 beat 1 is the start. A tempo envelope on either side, a tempo map that is missing, different on each side,
 or longer than one line, and a shared bpm that is not finite, set `limit` to
 `tempo-map` and state no bar. A position between beats sets `off-grid` and is
-not rounded. If no single marker covers the position, `limit` is `section`. A
-same-named pair is not called a move when the item count differs: `limit` is
-`item-count` and no bar is stated. Missing or unequal source descriptions set
-`item-identity`. Limited entries report the observed positions in seconds instead. The added or removed item itself is not
-described. A fader, mute, whole-chain bypass or insert bypass names the track
-and sets `limit` to `no-position`, because it is not a place in the song. An
+not rounded. If no single finite-position marker covers the position, `limit` is `section`. When
+the item counts differ, no zipped file-order position or length lines are
+emitted: the summary reports only IGUID-established added/removed lines, or
+`limit` `item-count` with both counts and no bar. Missing or unequal source descriptions set
+`item-identity`. Limited entries report the observed positions in seconds instead. A one-sided item is described as added when that same-named track has no items on the left, and as removed when it has no items on the right; when both sides still have items, an insertion or removal is named only when IGUIDs establish it, as described below. The section, bar and beat are used only when the shared x/4 rules hold; otherwise `limit` is `tempo-map`, `off-grid` or `section` and the time is in seconds. A non-finite position uses `limit` `unreadable` and states no number or bar. The source file is not copied, and the line does not say the item moved. When both sides of a same-named track still have items and the counts differ, the summary names the inserted or removed item only when every item has a valid IGUID, each side's IGUIDs are unique, and at least one IGUID matches across the snapshots. Otherwise it states both counts and does not name which item was inserted or removed. That line is not a move and not a bar. A fader, mute, whole-chain bypass or insert bypass names the track
+and sets `limit` to `no-position`, because it is not a place in the song. An unreadable fader says the level could not be read, with `limit` `unreadable`, and does not invent a number or a bar. An unreadable mute says the mute could not be read, with `limit` `unreadable`, and does not invent a number or a bar. When the fader and the mute are both unreadable, the line is named `level-mute` and still states no number and no bar. An
 insert bypass also names the plugin. Offline and a state change say only what
 changed. The body is not copied. An added or removed insert is named and is
 not given a bar.
-A chain reorder gives both zero-based slots and is not a bar. Item length and
-tempo envelopes are not in `summary`.
+A chain reorder gives both zero-based slots and is not a bar. A length change is stated in seconds, with `limit` `duration`, when the same-named pair keeps the same item count and the same source description, whether or not the position changed. It is not turned into bars or beats. A different count is not given a length sentence. Unequal sources are not given a duration: the line says item identity is uncertain and states no number. A missing, non-finite or negative length, when the count and sources still match, says the length could not be read, with `limit` `unreadable`, and states no number. Tempo envelopes are not in `summary`.
 
 ## Restore a checkpoint into a new folder
 

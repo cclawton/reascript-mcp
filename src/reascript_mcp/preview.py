@@ -9,6 +9,7 @@ import shutil
 import stat
 import unicodedata
 from contextlib import contextmanager
+from fractions import Fraction
 from pathlib import Path
 
 
@@ -18,6 +19,10 @@ _PARENTS = {
     'TAKE': {'ITEM'},
     'SOURCE': {'ITEM', 'TAKE', 'SOURCE'},
 }
+
+
+_GUID = re.compile(
+    r'^\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$')
 
 
 def _file_name(value: str) -> str:
@@ -459,6 +464,7 @@ def _arrangement(raw):
     """Tempo lines, markers, track names and item placement. Plugins are ignored."""
     stack, tracks, track_stack = [], [], []
     item = None
+    iguid_seen = False
     sources = []
     midi = None
     midi_seen = 0
@@ -488,11 +494,13 @@ def _arrangement(raw):
                 track_stack.append(dict(name='', items=[]))
                 tracks.append(track_stack[-1])
                 item, sources, midi, midi_seen = None, [], None, 0
+                iguid_seen = False
             elif tag == 'ITEM':
                 item = dict(position=None, length=None, name='', mute=0, sources=[],
-                            notes=[], notes_limit=None, ppq=None)
+                            notes=[], notes_limit=None, ppq=None, iguid=None)
                 track_stack[-1]['items'].append(item)
                 sources, midi, midi_seen = [], None, 0
+                iguid_seen = False
             elif tag == 'SOURCE':
                 source_type = rest.split(maxsplit=1)[0] if rest else ''
                 sources.append(dict(type=source_type, file=''))
@@ -568,6 +576,14 @@ def _arrangement(raw):
             track_stack[-1]['name'] = _file_name(rest) if rest else ''
         elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
             item['name'] = _file_name(rest) if rest else ''
+        elif item is not None and stack[-1] == 'ITEM' and key == 'IGUID':
+            tokens = rest.split()
+            if iguid_seen:
+                item['iguid'] = None
+            else:
+                iguid_seen = True
+                item['iguid'] = (tokens[0].upper()
+                                 if len(tokens) == 1 and _GUID.fullmatch(tokens[0]) else None)
         elif item is not None and stack[-1] == 'ITEM' and key in {'POSITION', 'LENGTH'}:
             if not rest:
                 raise ValueError(error)
@@ -578,7 +594,14 @@ def _arrangement(raw):
             item['mute'] = _whole_number(rest.split(maxsplit=1)[0])
     if not closed:
         raise ValueError('Missing or unclosed REAPER_PROJECT chunk')
-    return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers, tracks=tracks)
+    item_iguids = []
+    for track in tracks:
+        track_iguids = []
+        for entry in track['items']:
+            track_iguids.append(entry.pop('iguid', None))
+        item_iguids.append(track_iguids)
+    return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
+                tracks=tracks, item_iguids=item_iguids)
 
 
 def _replace(path, left, right, diffs):
@@ -616,10 +639,6 @@ def _number(token):
     if not re.fullmatch(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)', token):
         return None
     return float(token)
-
-
-_GUID = re.compile(
-    r'^\{[0-9A-Fa-f]{8}(?:-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}\}$')
 
 
 def _track_mix(raw):
@@ -976,25 +995,92 @@ def _quarter_metre(tempo):
         return None
     bpm, beats, denom = tempo[0]
     if (denom != 4 or isinstance(beats, bool) or not isinstance(beats, int) or beats <= 0
-            or isinstance(bpm, bool) or not isinstance(bpm, (int, float))
-            or not math.isfinite(bpm) or bpm <= 0):
+            or isinstance(bpm, bool) or not isinstance(bpm, (int, float))):
         return None
-    return float(bpm), beats
+    try:
+        bpm = float(bpm)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if not math.isfinite(bpm) or bpm <= 0:
+        return None
+    return bpm, beats
+
+
+# Exact rational beat arithmetic keeps a large float position from rounding to
+# an integer beat. The 2**52 ceiling is a conservative limit above which the
+# original position may already have lost whole-beat precision as a float.
+_MAX_EXACT_BEATS = 2 ** 52
+_BEAT_TOLERANCE = Fraction(1, 1000000)
+
+
+def _source_error(value):
+    """Maximum source rounding error for one parsed number, in its own units.
+
+    A correctly rounded float is within half a ULP of the source decimal value.
+    Integers are exact. Bool, non-numeric, non-finite and values that overflow a
+    float have no usable bound and return None.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        if not math.isfinite(value):
+            return None
+        float(value)
+    except (OverflowError, TypeError, ValueError):
+        return None
+    if isinstance(value, int):
+        return Fraction(0)
+    return Fraction(math.ulp(value)) / 2
+
+
+def _source_beat_error(seconds, bpm):
+    """Conservative source rounding error in beats, as an exact Fraction.
+
+    Position seconds and BPM are each uncertain by at most their own source
+    error. Propagate both through beats = seconds * bpm / 60, including the
+    product term, so an on-grid claim is made only when the source precision
+    can support it.
+    """
+    seconds_error = _source_error(seconds)
+    bpm_error = _source_error(bpm)
+    if seconds_error is None or bpm_error is None:
+        return None
+    try:
+        return (seconds_error * abs(Fraction(bpm))
+                + bpm_error * abs(Fraction(seconds))
+                + seconds_error * bpm_error) / 60
+    except (OverflowError, TypeError, ValueError, ZeroDivisionError):
+        return None
 
 
 def _on_bar(seconds, bpm, beats_per_bar):
-    if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or seconds < 0:
+    if (isinstance(seconds, bool) or not isinstance(seconds, (int, float))
+            or seconds < 0):
         return None
-    beats = seconds / (60.0 / bpm)
+    try:
+        if not math.isfinite(seconds):
+            return None
+        beat_seconds = 60.0 / bpm
+        if not math.isfinite(beat_seconds) or beat_seconds <= 0:
+            return None
+        beats = Fraction(seconds) * Fraction(bpm) / 60
+    except (OverflowError, TypeError, ValueError, ZeroDivisionError):
+        return None
+    if abs(beats) > _MAX_EXACT_BEATS:
+        return None
     nearest = round(beats)
-    if abs(beats - nearest) > 1e-6:
+    remainder = abs(beats - nearest)
+    source_error = _source_beat_error(seconds, bpm)
+    if source_error is None or remainder + source_error > _BEAT_TOLERANCE:
         return None
     nearest = int(nearest)
     return dict(bar=nearest // beats_per_bar + 1, beat=nearest % beats_per_bar + 1)
 
 
 def _section_at(markers, seconds):
-    eligible = [marker for marker in markers if marker['position'] <= seconds]
+    eligible = [marker for marker in markers
+                if _known_position(marker['position'])
+                and marker['position'] <= seconds]
     if not eligible:
         return None
     at = max(marker['position'] for marker in eligible)
@@ -1012,19 +1098,45 @@ def _plain_number(value):
     return format(value, 'g')
 
 
+def _known_length(value):
+    """A finite duration in seconds. Missing or unusable lengths are not guessed."""
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value) and value >= 0)
+
+
+def _known_position(value):
+    """A finite position in seconds. Missing or unusable positions are not guessed."""
+    return (not isinstance(value, bool) and isinstance(value, (int, float))
+            and math.isfinite(value))
+
+
 def _mix_summary(mix):
     """Fader, mute, whole-chain bypass, insert bypass, offline, order, state and an added or removed insert have no bar.
 
     One-sided fader or mute values stay in the mix report. Whole-chain bypass,
     an insert bypass with both sides known, `state_changed`, offline, a chain
     reorder, or an added or removed insert is summarized. The plugin body is
-    not copied. A one-sided chain slot is not called a reorder.
+    not copied. A one-sided chain slot is not called a reorder. An unreadable
+    fader and mute together are named `level-mute` with no number and no bar.
+    An unreadable mute alone says the mute could not be read, with no number.
     """
     lines = []
     for track in mix['tracks']:
         name = track.get('name') or ''
         if not name:
             continue
+        if track.get('limit') == 'level':
+            lines.append(dict(
+                track=name, change='level', limit='unreadable',
+                text=f'{name} level could not be read; this is the track fader, not a bar'))
+        elif track.get('limit') == 'level-mute':
+            lines.append(dict(
+                track=name, change='level-mute', limit='level-mute',
+                text=f'{name} level and mute could not be read; this is not a bar'))
+        elif track.get('limit') == 'mute':
+            lines.append(dict(
+                track=name, change='mute', limit='unreadable',
+                text=f'{name} mute could not be read; this is the track mute, not a bar'))
         level = track.get('level')
         if isinstance(level, dict) and None not in (level.get('left'), level.get('right')):
             if level['left'] != level['right']:
@@ -1096,47 +1208,183 @@ def _mix_summary(mix):
     return lines
 
 
+def _one_sided_item_lines(track_name, items, change, markers, metre):
+    """Name an item only when the other side of this track has none.
+
+    A bar is stated only for one shared x/4 metre, an on-beat position and one
+    named marker on the side that has the item. A different tempo map names the
+    item in seconds with `tempo-map`. An off-beat position uses `off-grid`.
+    No single marker uses `section`. A non-finite position uses `unreadable`
+    and states no number or bar. This is not a move.
+    """
+    lines = []
+    for item in items:
+        name = item.get('name') or ''
+        position = item.get('position')
+        if not name or position is None:
+            continue
+        entry = dict(track=track_name, item=name, change=change)
+        label = f'{track_name}, {name}'
+        if not _known_position(position):
+            entry.update(
+                limit='unreadable',
+                text=f'{label} {change}: position could not be read')
+            lines.append(entry)
+            continue
+        if metre is None:
+            entry.update(
+                limit='tempo-map',
+                text=f'{label} {change}: {position} s; musical position was not calculated')
+            lines.append(entry)
+            continue
+        at = _on_bar(position, *metre)
+        if at is None:
+            entry.update(
+                limit='off-grid',
+                text=f'{label} {change}: {position} s; musical position was not calculated')
+            lines.append(entry)
+            continue
+        section = _section_at(markers, position)
+        if not section:
+            entry.update(
+                limit='section',
+                text=(f'{label} {change}: {position} s; '
+                      'no single section marker covers the position'))
+            lines.append(entry)
+            continue
+        entry.update(
+            section=section, position=at,
+            text=f'{label} {change}, {section}: {_place_text(at)}')
+        lines.append(entry)
+    return lines
+
+
+def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
+    """Name added/removed items only when unique valid matching IGUIDs establish identity.
+
+    Every item on both sides needs one valid IGUID, each side's IGUIDs must be
+    unique, and at least one IGUID must match across the snapshots. Otherwise
+    the caller keeps the conservative item-count line.
+    """
+    if len(liguids) != len(ltrack['items']) or len(riguids) != len(rtrack['items']):
+        return None
+    if any(iguid is None for iguid in liguids + riguids):
+        return None
+    if len(set(liguids)) != len(liguids) or len(set(riguids)) != len(riguids):
+        return None
+    left_ids, right_ids = set(liguids), set(riguids)
+    if not left_ids & right_ids:
+        return None
+    removed = [item for item, iguid in zip(ltrack['items'], liguids)
+               if iguid not in right_ids]
+    added = [item for item, iguid in zip(rtrack['items'], riguids)
+             if iguid not in left_ids]
+    if any(not item['name'] or item['position'] is None for item in removed + added):
+        return None
+    return (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['markers'], metre)
+            + _one_sided_item_lines(ltrack['name'], added, 'added', right['markers'], metre))
+
+
 def _musician_summary(left, right, mix):
     """Positions observed at corresponding file-order slots. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
 
-    File order is not item identity. A different item count is `item-count`, not a move.
+    File order is not item identity. Unequal item counts produce no zipped
+    file-order position or length lines at all: only IGUID-established
+    added/removed lines, or the conservative `item-count` line, are reported.
+    A named item is added, not a move, when the left side of that track has no items.
+    It is removed, not a move, when the right side has no items. A one-sided or
+    IGUID-named item with a non-finite position is named with `limit`
+    `unreadable` and no number or bar. An equal-count same-named pair with a
+    non-finite position is also `unreadable` and states no number or bar.
+    A length change with the same sources and item count is seconds, not a bar, even if the position changed.
+    A missing or unusable length in that same case says it could not be read and states no number.
+    Unequal sources do not state a length; the line says identity is uncertain.
+    A longer list, when the other side still has items, names the inserted or
+    removed item only when unique valid matching IGUIDs establish identity;
+    otherwise it states both counts and does not name the item.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
              and not left['tempo_envelope'] and not right['tempo_envelope'] else None)
     lines = []
-    for ltrack, rtrack in zip(left['tracks'], right['tracks']):
+    for index, (ltrack, rtrack) in enumerate(zip(left['tracks'], right['tracks'])):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
             continue
-        for litem, ritem in zip(ltrack['items'], rtrack['items']):
-            if litem['position'] == ritem['position'] or litem['name'] != ritem['name'] or not litem['name']:
-                continue
-            entry = dict(track=ltrack['name'], item=litem['name'], change='position')
-            before, after = litem['position'], ritem['position']
-            label = f"{ltrack['name']}, {litem['name']}"
-            if len(ltrack['items']) != len(rtrack['items']):
-                limit, reason = 'item-count', 'item counts differ'
-            elif not litem['sources'] or litem['sources'] != ritem['sources']:
-                limit, reason = 'item-identity', 'item identity is uncertain'
-            elif metre is None:
-                limit, reason = 'tempo-map', 'musical position was not calculated'
-            else:
-                left_at, right_at = _on_bar(before, *metre), _on_bar(after, *metre)
-                if left_at is None or right_at is None:
-                    limit, reason = 'off-grid', 'musical position was not calculated'
-                else:
-                    section = _section_at(left['markers'], before)
-                    if section and section == _section_at(right['markers'], after):
-                        entry.update(section=section, left=left_at, right=right_at,
-                                     text=f"{label}, {section}: before {_place_text(left_at)}; "
-                                          f"after {_place_text(right_at)}")
+        if len(ltrack['items']) == len(rtrack['items']):
+            for litem, ritem in zip(ltrack['items'], rtrack['items']):
+                if litem['name'] != ritem['name'] or not litem['name']:
+                    continue
+                label = f"{ltrack['name']}, {litem['name']}"
+                if litem['position'] != ritem['position']:
+                    entry = dict(track=ltrack['name'], item=litem['name'], change='position')
+                    before, after = litem['position'], ritem['position']
+                    placed = False
+                    if any(p is not None and not _known_position(p)
+                           for p in (before, after)):
+                        entry.update(
+                            limit='unreadable',
+                            text=f'{label}: position could not be read')
                         lines.append(entry)
-                        continue
-                    limit, reason = 'section', 'no single section marker covers both positions'
-            before_text = 'unknown' if before is None else f'{before} s'
-            after_text = 'unknown' if after is None else f'{after} s'
-            entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
-            lines.append(entry)
+                        placed = True
+                    elif not litem['sources'] or litem['sources'] != ritem['sources']:
+                        limit, reason = 'item-identity', 'item identity is uncertain'
+                    elif metre is None:
+                        limit, reason = 'tempo-map', 'musical position was not calculated'
+                    else:
+                        left_at, right_at = _on_bar(before, *metre), _on_bar(after, *metre)
+                        if left_at is None or right_at is None:
+                            limit, reason = 'off-grid', 'musical position was not calculated'
+                        else:
+                            section = _section_at(left['markers'], before)
+                            if section and section == _section_at(right['markers'], after):
+                                entry.update(section=section, left=left_at, right=right_at,
+                                             text=f"{label}, {section}: before {_place_text(left_at)}; "
+                                                  f"after {_place_text(right_at)}")
+                                lines.append(entry)
+                                placed = True
+                            else:
+                                limit, reason = 'section', 'no single section marker covers both positions'
+                    if not placed:
+                        before_text = 'unknown' if before is None else f'{before} s'
+                        after_text = 'unknown' if after is None else f'{after} s'
+                        entry.update(limit=limit, text=f"{label}: before {before_text}; after {after_text}; {reason}")
+                        lines.append(entry)
+                if litem['length'] != ritem['length']:
+                    same_sources = bool(litem['sources']) and litem['sources'] == ritem['sources']
+                    if same_sources and _known_length(litem['length']) and _known_length(ritem['length']):
+                        lines.append(dict(
+                            track=ltrack['name'], item=litem['name'], change='length', limit='duration',
+                            text=(f"{label} length {litem['length']} s to {ritem['length']} s; "
+                                  'this is a duration, not a bar')))
+                    elif same_sources:
+                        lines.append(dict(
+                            track=ltrack['name'], item=litem['name'], change='length', limit='unreadable',
+                            text=(f'{label} length could not be read; this is a duration, not a bar')))
+                    else:
+                        lines.append(dict(
+                            track=ltrack['name'], item=litem['name'], change='length', limit='item-identity',
+                            text=(f'{label} length was not compared; item identity is uncertain')))
+        if (ltrack['items'] and rtrack['items']
+                and len(ltrack['items']) != len(rtrack['items'])):
+            left_n, right_n = len(ltrack['items']), len(rtrack['items'])
+            which = ('inserted' if right_n > left_n else 'removed')
+            named = _iguid_item_lines(
+                ltrack, rtrack, left['item_iguids'][index],
+                right['item_iguids'][index], left, right, metre)
+            if named is not None:
+                lines.extend(named)
+            else:
+                lines.append(dict(
+                    track=ltrack['name'], change='item-count', limit='item-count',
+                    left=left_n, right=right_n,
+                    text=(f"{ltrack['name']} item count {left_n} to {right_n}; "
+                          f'which item was {which} is not named')))
+        elif not ltrack['items'] and rtrack['items']:
+            lines.extend(_one_sided_item_lines(
+                ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
+        elif ltrack['items'] and not rtrack['items']:
+            lines.extend(_one_sided_item_lines(
+                ltrack['name'], ltrack['items'], 'removed', left['markers'], metre))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1173,16 +1421,49 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     move or given a bar. Missing or differing source descriptions instead set
     `item-identity`; matching descriptions do not prove identity or media equality.
     A tempo envelope on either side, a different tempo map, or a shared bpm that is not
-    finite, sets `limit` to `tempo-map`. An off-beat position sets `off-grid`,
-    and no single marker sets `section`. Those cases do not invent a bar. A
-    changed fader or mute names the track and sets `limit` to `no-position`.
-    Whole-chain bypass does the same and does not name a bar. An insert bypass
+    finite, sets `limit` to `tempo-map`. Beat positions are checked with exact
+    rational arithmetic, and an on-grid claim also requires the source rounding
+    uncertainty of position and tempo to fit inside the 1e-6 beat tolerance, so
+    a large finite off-beat position is not rounded onto a beat. An off-beat
+    position sets `off-grid`, and no single marker sets `section`. Only markers
+    with finite numeric positions can supply a section name; `nan`, `inf` and
+    `-inf` markers are ignored. Those cases do not
+    invent a bar. A changed fader or mute names the track and sets `limit` to
+    `no-position`.
+    An unreadable fader names the track, sets `limit` to `unreadable`, and does
+    not invent a number or a bar. An unreadable mute names the track, sets
+    `limit` to `unreadable`, and does not invent a number or a bar. When the fader and the mute are both
+    unreadable, the line is named `level-mute` and still states no number and
+    no bar. Whole-chain bypass names the track with
+    `no-position` and does not name a bar. An insert bypass
     with both sides known names the track and plugin and sets `limit` to
     `no-position`. Offline uses that same limit and does not give a bar.
     A chain reorder names both zero-based slots and is not a bar. `state_changed`
     uses the same limit and the word state, not the plugin body. An added or
-    removed insert is named the same way. The added or removed item itself,
-    item length and tempo envelopes are not summarized.
+    removed insert is named the same way. A named item is summarized as added
+    when that same-named track has no items on the left, and as removed when it
+    has no items on the right. Its section, bar and
+    beat are stated only when both projects share one x/4 tempo, the position
+    lands on a beat, and one named marker on the side with the item covers it.
+    Otherwise `limit` is `tempo-map`, `off-grid` or `section`, the position is
+    in seconds, and no bar is invented. A one-sided or IGUID-named item with a
+    non-finite position uses `limit` `unreadable` and states no number or bar.
+    An equal-count same-named pair with a non-finite position is also
+    `unreadable` and states no number or bar.
+    The source file is not copied and the line is not a move. A same-named pair
+    with the same item count and the same source description reports a changed
+    length in seconds, whether or not the position changed. `limit` is
+    `duration`. That line is not a bar and not a move.
+    A missing, non-finite or negative length in that same case is named with
+    `limit` `unreadable` and no number. Unequal sources get no duration: the line
+    says item identity is uncertain and states no number. A different item count
+    produces no zipped file-order position or length line. When both sides of a
+    same-named track still have items and the counts differ, the summary names
+    the inserted or removed item only when every item has a valid IGUID, each
+    side's IGUIDs are unique, and at least one IGUID matches across the
+    snapshots. Otherwise it states both counts and does not name which item was
+    inserted or removed. That line is not a move and not a bar. Tempo envelopes
+    are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
