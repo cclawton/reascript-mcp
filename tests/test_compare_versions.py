@@ -1396,3 +1396,32 @@ def test_summary_names_a_missing_length_without_a_number(tmp_path):
     assert 'bar ' not in result['summary'][0]['text']
     assert not any(character.isdigit() for character in result['summary'][0]['text'])
     assert not (tmp_path / 'Media' / 'riff.wav').exists()
+
+
+def test_summary_does_not_state_a_length_when_sources_differ(tmp_path):
+    left, right = _pair(
+        tmp_path,
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 1\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/old.wav"\n>\n>\n>\n>',
+        '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+        '<TRACK\nNAME "Guitar"\n'
+        '<ITEM\nPOSITION 0\nLENGTH 2\nNAME "riff"\n'
+        '<SOURCE WAVE\nFILE "Media/new.wav"\n>\n>\n>\n>',
+    )
+    result = preview.compare_versions(str(left), str(right))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'length',
+        'limit': 'item-identity',
+        'text': 'Guitar, riff length was not compared; item identity is uncertain',
+    }]
+    dumped = json.dumps(result['summary'])
+    assert 'old.wav' not in dumped
+    assert 'new.wav' not in dumped
+    assert ' moved' not in result['summary'][0]['text']
+    assert 'bar' not in result['summary'][0]['text']
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
+    assert not (tmp_path / 'Media' / 'old.wav').exists()
