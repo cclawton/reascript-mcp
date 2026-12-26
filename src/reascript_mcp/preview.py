@@ -1289,13 +1289,19 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
         ritem = right_items.get(iguid)
         if ritem is None or not litem['name'] or litem['name'] != ritem['name']:
             continue
-        if (litem['length'] != ritem['length']
-                and litem['sources'] and litem['sources'] == ritem['sources']
-                and _known_length(litem['length']) and _known_length(ritem['length'])):
+        if (litem['length'] == ritem['length']
+                or not litem['sources'] or litem['sources'] != ritem['sources']):
+            continue
+        if _known_length(litem['length']) and _known_length(ritem['length']):
             lines.append(dict(
                 track=ltrack['name'], item=litem['name'], change='length', limit='duration',
                 text=(f"{ltrack['name']}, {litem['name']} length {litem['length']} s "
                       f"to {ritem['length']} s; this is a duration, not a bar")))
+        else:
+            lines.append(dict(
+                track=ltrack['name'], item=litem['name'], change='length', limit='unreadable',
+                text=(f"{ltrack['name']}, {litem['name']} length could not be read; "
+                      'this is a duration, not a bar')))
     return lines
 
 
@@ -1320,7 +1326,8 @@ def _musician_summary(left, right, mix):
     With that identity, a same-named matched item whose length changed is named
     in seconds with `limit` `duration`, after the added/removed lines, when both
     sources match and both lengths are known. A missing, non-finite or negative
-    length, or unequal sources, is not yet stated when the count differs.
+    length there is `unreadable` and states no number. Unequal sources are not
+    yet stated when the count differs.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1485,8 +1492,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     IGUID rules, an item matched on both sides with the same name and the same
     non-empty source description reports a changed length in seconds with
     `limit` `duration`, after any added or removed lines and in left-side file
-    order. Its position change is not reported. A missing, non-finite or negative
-    length, or unequal sources, is not yet stated when the count differs.
+    order. Its position change is not reported. If either length is missing,
+    non-finite or negative, that line has `limit` `unreadable` and no number.
+    Unequal sources are not yet stated when the count differs.
     Regions and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
