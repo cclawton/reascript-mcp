@@ -30,7 +30,7 @@ def _wave_items(*items):
         if item.get('iguid') is not None:
             body += f"IGUID {item['iguid']}\n"
         body += (
-            f"POSITION {item['position']}\nLENGTH 1\nNAME \"{item['name']}\"\n"
+            f"POSITION {item['position']}\nLENGTH {item.get('length', 1)}\nNAME \"{item['name']}\"\n"
             f"<SOURCE WAVE\nFILE \"Media/{item['name']}.wav\"\n>\n>\n"
         )
     return body
@@ -2169,3 +2169,40 @@ def test_summary_names_simultaneous_iguid_additions_and_removals(tmp_path):
     assert not any(item.get('change') == 'position' for item in result['summary'])
     assert all('before' not in item['text'] and 'after' not in item['text']
                for item in result['summary'])
+
+
+def test_summary_names_a_matched_iguid_length_when_the_count_differs(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='solo', position=0, iguid=_IGUID_C),
+        dict(name='riff', position=4, length=1, iguid=_IGUID_A),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, length=2, iguid=_IGUID_A),
+        dict(name='extra', position=2, iguid=_IGUID_B),
+        dict(name='solo', position=4, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    lengths = [item for item in result['differences'] if item['path'].endswith('.length')]
+    assert len(lengths) == 1
+    assert (lengths[0]['left'], lengths[0]['right']) == (1.0, 2.0)
+    assert result['summary'] == [
+        {
+            'track': 'Guitar',
+            'item': 'extra',
+            'change': 'added',
+            'section': 'Intro',
+            'position': {'bar': 2, 'beat': 1},
+            'text': 'Guitar, extra added, Intro: bar 2 beat 1',
+        },
+        {
+            'track': 'Guitar',
+            'item': 'riff',
+            'change': 'length',
+            'limit': 'duration',
+            'text': 'Guitar, riff length 1.0 s to 2.0 s; this is a duration, not a bar',
+        },
+    ]
+    assert 'bar ' not in result['summary'][1]['text']
+    assert 'moved' not in json.dumps(result['summary'])
+    assert 'Media/riff.wav' not in json.dumps(result['summary'])
+    assert not (tmp_path / 'Media' / 'riff.wav').exists()

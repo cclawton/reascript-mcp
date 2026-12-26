@@ -1264,7 +1264,8 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
 
     Every item on both sides needs one valid IGUID, each side's IGUIDs must be
     unique, and at least one IGUID must match across the snapshots. Otherwise
-    the caller keeps the conservative item-count line.
+    the caller keeps the conservative item-count line. A matched item's changed
+    length follows those lines, in left-side file order.
     """
     if len(liguids) != len(ltrack['items']) or len(riguids) != len(rtrack['items']):
         return None
@@ -1281,8 +1282,21 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
              if iguid not in left_ids]
     if any(not item['name'] or item['position'] is None for item in removed + added):
         return None
-    return (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['markers'], metre)
-            + _one_sided_item_lines(ltrack['name'], added, 'added', right['markers'], metre))
+    lines = (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['markers'], metre)
+             + _one_sided_item_lines(ltrack['name'], added, 'added', right['markers'], metre))
+    right_items = dict(zip(riguids, rtrack['items']))
+    for litem, iguid in zip(ltrack['items'], liguids):
+        ritem = right_items.get(iguid)
+        if ritem is None or not litem['name'] or litem['name'] != ritem['name']:
+            continue
+        if (litem['length'] != ritem['length']
+                and litem['sources'] and litem['sources'] == ritem['sources']
+                and _known_length(litem['length']) and _known_length(ritem['length'])):
+            lines.append(dict(
+                track=ltrack['name'], item=litem['name'], change='length', limit='duration',
+                text=(f"{ltrack['name']}, {litem['name']} length {litem['length']} s "
+                      f"to {ritem['length']} s; this is a duration, not a bar")))
+    return lines
 
 
 def _musician_summary(left, right, mix):
@@ -1290,7 +1304,8 @@ def _musician_summary(left, right, mix):
 
     File order is not item identity. Unequal item counts produce no zipped
     file-order position or length lines at all: only IGUID-established
-    added/removed lines, or the conservative `item-count` line, are reported.
+    added/removed and matched-length lines, or the conservative `item-count`
+    line, are reported.
     A named item is added, not a move, when the left side of that track has no items.
     It is removed, not a move, when the right side has no items. A one-sided or
     IGUID-named item with a non-finite position is named with `limit`
@@ -1302,6 +1317,10 @@ def _musician_summary(left, right, mix):
     A longer list, when the other side still has items, names the inserted or
     removed item only when unique valid matching IGUIDs establish identity;
     otherwise it states both counts and does not name the item.
+    With that identity, a same-named matched item whose length changed is named
+    in seconds with `limit` `duration`, after the added/removed lines, when both
+    sources match and both lengths are known. A missing, non-finite or negative
+    length, or unequal sources, is not yet stated when the count differs.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1462,8 +1481,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     the inserted or removed item only when every item has a valid IGUID, each
     side's IGUIDs are unique, and at least one IGUID matches across the
     snapshots. Otherwise it states both counts and does not name which item was
-    inserted or removed. That line is not a move and not a bar. Tempo envelopes
-    are not summarized.
+    inserted or removed. That line is not a move and not a bar. Under the same
+    IGUID rules, an item matched on both sides with the same name and the same
+    non-empty source description reports a changed length in seconds with
+    `limit` `duration`, after any added or removed lines and in left-side file
+    order. Its position change is not reported. A missing, non-finite or negative
+    length, or unequal sources, is not yet stated when the count differs.
+    Regions and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
