@@ -478,6 +478,7 @@ def _arrangement(raw):
     midi = None
     midi_seen = 0
     tempo, markers, section_markers, region_starts = [], [], [], []
+    region_ids = set()
     tempo_envelope = False
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
@@ -584,8 +585,10 @@ def _arrangement(raw):
             markers.append(marker)
             if not region:
                 section_markers.append(marker)
-            elif marker['name']:
-                region_starts.append(marker)
+            else:
+                region_ids.add(marker['id'])
+                if marker['name']:
+                    region_starts.append(marker)
         elif stack[-1] == 'TRACK' and key == 'NAME':
             track_stack[-1]['name'] = _file_name(rest) if rest else ''
         elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
@@ -616,7 +619,7 @@ def _arrangement(raw):
         item_iguids.append(track_iguids)
     return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
                 section_markers=section_markers, region_starts=region_starts,
-                tracks=tracks, item_iguids=item_iguids)
+                region_ids=region_ids, tracks=tracks, item_iguids=item_iguids)
 
 
 def _replace(path, left, right, diffs):
@@ -1324,22 +1327,22 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
     return lines
 
 
-def _added_region_lines(left, right):
-    """Name each region start whose id is not a region start on the left, in seconds if readable."""
-    seen = {region['id'] for region in left}
+def _one_sided_region_lines(regions, other_ids, change):
+    """Name each region start whose id is not in other_ids, in seconds if readable."""
+    seen = set(other_ids)
     lines = []
-    for region in right:
+    for region in regions:
         if region['id'] in seen:
             continue
         seen.add(region['id'])
         if not _known_position(region['position']):
             lines.append(dict(
-                region=region['name'], change='added', limit='unreadable',
-                text=f"{region['name']} region added: position could not be read; this is not a bar"))
+                region=region['name'], change=change, limit='unreadable',
+                text=f"{region['name']} region {change}: position could not be read; this is not a bar"))
             continue
         lines.append(dict(
-            region=region['name'], change='added', limit='region',
-            text=f"{region['name']} region added: {region['position']} s; this is not a bar"))
+            region=region['name'], change=change, limit='region',
+            text=f"{region['name']} region {change}: {region['position']} s; this is not a bar"))
     return lines
 
 
@@ -1450,7 +1453,10 @@ def _musician_summary(left, right, mix):
         elif ltrack['items'] and not rtrack['items']:
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], ltrack['items'], 'removed', left['section_markers'], metre))
-    lines.extend(_added_region_lines(left['region_starts'], right['region_starts']))
+    # A region whose name was cleared keeps its id on the right, so it is not removed.
+    lines.extend(_one_sided_region_lines(left['region_starts'], right['region_ids'], 'removed'))
+    lines.extend(_one_sided_region_lines(
+        right['region_starts'], {region['id'] for region in left['region_starts']}, 'added'))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1540,9 +1546,11 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     identity is uncertain, and states no number, even when a length is unusable.
     A region start (a region line with a non-empty name) whose id is not a
     region-start id on the left is named as added, in seconds, with `limit`
-    `region`, after any item lines and in right-side file order. That line is
-    not a bar, a section or a move. A non-finite region start has `limit`
-    `unreadable` instead and states no number. Removed or renamed regions,
+    `region`, after any item lines and in right-side file order. A region start
+    on the left whose id is not on any region line on the right is named as
+    removed in the same way, in left-side file order and before the added lines.
+    Those lines are not a bar, a section or a move. A non-finite region start
+    has `limit` `unreadable` instead and states no number. Renamed regions,
     region end lines and tempo envelopes are not yet handled.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)

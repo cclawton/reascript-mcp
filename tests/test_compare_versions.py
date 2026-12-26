@@ -2357,3 +2357,31 @@ def test_summary_names_an_added_region_with_an_unreadable_start(tmp_path, positi
     }]
     assert result['identical'] is False
     assert any('Chorus' in json.dumps(entry) for entry in result['differences'])
+
+
+@pytest.mark.parametrize('position', ['0', 'nan', 'inf', '-inf'])
+def test_summary_names_a_removed_region_without_a_bar(tmp_path, position):
+    left = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+            f'MARKER 2 {position} "Chorus" 1\n>')
+    right = '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n>'
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    summary = json.dumps(result['summary'])
+    if position == '0':
+        limit, text = 'region', 'Chorus region removed: 0.0 s; this is not a bar'
+    else:
+        limit = 'unreadable'
+        text = 'Chorus region removed: position could not be read; this is not a bar'
+        assert not any(character.isdigit() for character in summary)
+        assert 'nan' not in summary.lower()
+        assert 'inf' not in summary.lower()
+    assert 'bar ' not in summary
+    assert 'Intro' not in summary
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'removed',
+        'limit': limit,
+        'text': text,
+    }]
+    assert result['identical'] is False
+    assert any('Chorus' in json.dumps(entry) for entry in result['differences'])
