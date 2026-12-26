@@ -29,11 +29,12 @@ def _wave_items(*items):
         body += '<ITEM\n'
         if item.get('iguid') is not None:
             body += f"IGUID {item['iguid']}\n"
+        file = item.get('file', f"Media/{item['name']}.wav")
         length = item.get('length', 1)
         length_line = '' if length is None else f'LENGTH {length}\n'
         body += (
             f"POSITION {item['position']}\n{length_line}NAME \"{item['name']}\"\n"
-            f"<SOURCE WAVE\nFILE \"Media/{item['name']}.wav\"\n>\n>\n"
+            f"<SOURCE WAVE\nFILE \"{file}\"\n>\n>\n"
         )
     return body
 
@@ -2250,3 +2251,41 @@ def test_summary_names_an_unreadable_matched_iguid_length_when_the_count_differs
     assert 'moved' not in json.dumps(result['summary'])
     assert 'Media/riff.wav' not in json.dumps(result['summary'])
     assert not (tmp_path / 'Media' / 'riff.wav').exists()
+
+
+def test_summary_does_not_state_a_matched_iguid_length_when_sources_differ(tmp_path):
+    left = _guitar_project(_wave_items(
+        dict(name='solo', position=0, length=1, iguid=_IGUID_C),
+        dict(name='riff', position=4, length=1, iguid=_IGUID_A, file='Media/old.wav'),
+    ))
+    right = _guitar_project(_wave_items(
+        dict(name='riff', position=0, length=2, iguid=_IGUID_A, file='Media/new.wav'),
+        dict(name='extra', position=2, length=1, iguid=_IGUID_B),
+        dict(name='solo', position=4, length=1, iguid=_IGUID_C),
+    ))
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [
+        {
+            'track': 'Guitar',
+            'item': 'extra',
+            'change': 'added',
+            'section': 'Intro',
+            'position': {'bar': 2, 'beat': 1},
+            'text': 'Guitar, extra added, Intro: bar 2 beat 1',
+        },
+        {
+            'track': 'Guitar',
+            'item': 'riff',
+            'change': 'length',
+            'limit': 'item-identity',
+            'text': 'Guitar, riff length was not compared; item identity is uncertain',
+        },
+    ]
+    text = result['summary'][1]['text']
+    assert not any(character.isdigit() for character in text)
+    assert 'bar' not in text
+    summary = json.dumps(result['summary'])
+    assert 'moved' not in summary
+    assert 'old.wav' not in summary
+    assert 'new.wav' not in summary
+    assert not (tmp_path / 'Media' / 'old.wav').exists()

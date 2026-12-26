@@ -1289,10 +1289,14 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
         ritem = right_items.get(iguid)
         if ritem is None or not litem['name'] or litem['name'] != ritem['name']:
             continue
-        if (litem['length'] == ritem['length']
-                or not litem['sources'] or litem['sources'] != ritem['sources']):
+        if litem['length'] == ritem['length']:
             continue
-        if _known_length(litem['length']) and _known_length(ritem['length']):
+        if not litem['sources'] or litem['sources'] != ritem['sources']:
+            lines.append(dict(
+                track=ltrack['name'], item=litem['name'], change='length', limit='item-identity',
+                text=(f"{ltrack['name']}, {litem['name']} length was not compared; "
+                      'item identity is uncertain')))
+        elif _known_length(litem['length']) and _known_length(ritem['length']):
             lines.append(dict(
                 track=ltrack['name'], item=litem['name'], change='length', limit='duration',
                 text=(f"{ltrack['name']}, {litem['name']} length {litem['length']} s "
@@ -1326,8 +1330,9 @@ def _musician_summary(left, right, mix):
     With that identity, a same-named matched item whose length changed is named
     in seconds with `limit` `duration`, after the added/removed lines, when both
     sources match and both lengths are known. A missing, non-finite or negative
-    length there is `unreadable` and states no number. Unequal sources are not
-    yet stated when the count differs.
+    length there is `unreadable` and states no number. Unequal or empty sources
+    there are `item-identity`, even when a length is unusable: the line says the
+    length was not compared and states no number.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1494,7 +1499,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     `limit` `duration`, after any added or removed lines and in left-side file
     order. Its position change is not reported. If either length is missing,
     non-finite or negative, that line has `limit` `unreadable` and no number.
-    Unequal sources are not yet stated when the count differs.
+    If the source descriptions are unequal or empty, that line instead has
+    `limit` `item-identity`, says the length was not compared because item
+    identity is uncertain, and states no number, even when a length is unusable.
     Regions and tempo envelopes are not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
