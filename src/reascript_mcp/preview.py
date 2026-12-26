@@ -381,11 +381,20 @@ def _tempo_line(rest):
 
 
 def _marker_line(rest):
+    """Return the marker entry and whether the line is a region (flags bit 0 set).
+
+    Flags are the first token after the name. Missing flags mean a marker.
+    """
     fields = rest.split(maxsplit=2)
     if len(fields) < 2:
         raise ValueError('Invalid MARKER')
-    name = _file_name(fields[2]) if len(fields) == 3 else ''
-    return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name)
+    name, flags = '', []
+    if len(fields) == 3:
+        name = _file_name(fields[2])
+        quotes = 2 if fields[2][0] in "\"'`" else 0
+        flags = fields[2][len(name) + quotes:].split(maxsplit=1)
+    region = bool(flags and re.fullmatch(r'[+-]?\d+', flags[0]) and int(flags[0]) & 1)
+    return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name), region
 
 
 def _hex_byte(token):
@@ -468,7 +477,7 @@ def _arrangement(raw):
     sources = []
     midi = None
     midi_seen = 0
-    tempo, markers = [], []
+    tempo, markers, section_markers = [], [], []
     tempo_envelope = False
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
@@ -571,7 +580,10 @@ def _arrangement(raw):
         elif stack[-1] == 'REAPER_PROJECT' and key == 'TEMPO':
             tempo.append(_tempo_line(rest))
         elif stack[-1] == 'REAPER_PROJECT' and key == 'MARKER':
-            markers.append(_marker_line(rest))
+            marker, region = _marker_line(rest)
+            markers.append(marker)
+            if not region:
+                section_markers.append(marker)
         elif stack[-1] == 'TRACK' and key == 'NAME':
             track_stack[-1]['name'] = _file_name(rest) if rest else ''
         elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
@@ -601,7 +613,7 @@ def _arrangement(raw):
             track_iguids.append(entry.pop('iguid', None))
         item_iguids.append(track_iguids)
     return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
-                tracks=tracks, item_iguids=item_iguids)
+                section_markers=section_markers, tracks=tracks, item_iguids=item_iguids)
 
 
 def _replace(path, left, right, diffs):
@@ -1282,8 +1294,8 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
              if iguid not in left_ids]
     if any(not item['name'] or item['position'] is None for item in removed + added):
         return None
-    lines = (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['markers'], metre)
-             + _one_sided_item_lines(ltrack['name'], added, 'added', right['markers'], metre))
+    lines = (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['section_markers'], metre)
+             + _one_sided_item_lines(ltrack['name'], added, 'added', right['section_markers'], metre))
     right_items = dict(zip(riguids, rtrack['items']))
     for litem, iguid in zip(ltrack['items'], liguids):
         ritem = right_items.get(iguid)
@@ -1366,8 +1378,8 @@ def _musician_summary(left, right, mix):
                         if left_at is None or right_at is None:
                             limit, reason = 'off-grid', 'musical position was not calculated'
                         else:
-                            section = _section_at(left['markers'], before)
-                            if section and section == _section_at(right['markers'], after):
+                            section = _section_at(left['section_markers'], before)
+                            if section and section == _section_at(right['section_markers'], after):
                                 entry.update(section=section, left=left_at, right=right_at,
                                              text=f"{label}, {section}: before {_place_text(left_at)}; "
                                                   f"after {_place_text(right_at)}")
@@ -1412,10 +1424,10 @@ def _musician_summary(left, right, mix):
                           f'which item was {which} is not named')))
         elif not ltrack['items'] and rtrack['items']:
             lines.extend(_one_sided_item_lines(
-                ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
+                ltrack['name'], rtrack['items'], 'added', right['section_markers'], metre))
         elif ltrack['items'] and not rtrack['items']:
             lines.extend(_one_sided_item_lines(
-                ltrack['name'], ltrack['items'], 'removed', left['markers'], metre))
+                ltrack['name'], ltrack['items'], 'removed', left['section_markers'], metre))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1458,7 +1470,8 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     a large finite off-beat position is not rounded onto a beat. An off-beat
     position sets `off-grid`, and no single marker sets `section`. Only markers
     with finite numeric positions can supply a section name; `nan`, `inf` and
-    `-inf` markers are ignored. Those cases do not
+    `-inf` markers are ignored. A region (MARKER flags bit 0 set) is not a
+    section marker. Those cases do not
     invent a bar. A changed fader or mute names the track and sets `limit` to
     `no-position`.
     An unreadable fader names the track, sets `limit` to `unreadable`, and does
@@ -1502,7 +1515,8 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     If the source descriptions are unequal or empty, that line instead has
     `limit` `item-identity`, says the length was not compared because item
     identity is uncertain, and states no number, even when a length is unusable.
-    Regions and tempo envelopes are not summarized.
+    Added, removed or changed regions, region end lines and tempo envelopes are
+    not summarized.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

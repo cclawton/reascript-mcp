@@ -2289,3 +2289,28 @@ def test_summary_does_not_state_a_matched_iguid_length_when_sources_differ(tmp_p
     assert 'old.wav' not in summary
     assert 'new.wav' not in summary
     assert not (tmp_path / 'Media' / 'old.wav').exists()
+
+
+@pytest.mark.parametrize('flags', [1, 9])
+def test_summary_does_not_use_a_region_as_a_section(tmp_path, flags):
+    def project(position):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n'
+                'MARKER 1 0 "Intro" 0\n'
+                f'MARKER 2 0 "Chorus" {flags}\n'
+                '<TRACK\nNAME "Guitar"\n<ITEM\n'
+                f'POSITION {position}\nLENGTH 1\nNAME "riff"\n'
+                '<SOURCE WAVE\nFILE "Media/riff.wav"\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project(0), project(2))))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'section': 'Intro',
+        'change': 'position',
+        'left': {'bar': 1, 'beat': 1},
+        'right': {'bar': 2, 'beat': 1},
+        'text': 'Guitar, riff, Intro: before bar 1 beat 1; after bar 2 beat 1',
+    }]
+    assert 'Chorus' not in json.dumps(result['summary'])
+    assert not (tmp_path / 'Media' / 'riff.wav').exists()
