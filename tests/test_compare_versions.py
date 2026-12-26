@@ -2314,3 +2314,46 @@ def test_summary_does_not_use_a_region_as_a_section(tmp_path, flags):
     }]
     assert 'Chorus' not in json.dumps(result['summary'])
     assert not (tmp_path / 'Media' / 'riff.wav').exists()
+
+
+def test_summary_names_an_added_region_in_seconds_without_a_bar(tmp_path):
+    left = '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n>'
+    right = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+             'MARKER 2 0 "Chorus" 1\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'added',
+        'limit': 'region',
+        'text': 'Chorus region added: 0.0 s; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    assert 'bar ' not in summary
+    assert 'moved' not in summary
+    assert 'Intro' not in summary
+    assert result['identical'] is False
+    assert any('Chorus' in json.dumps(entry) for entry in result['differences'])
+
+
+@pytest.mark.parametrize('position', ['nan', 'inf', '-inf'])
+def test_summary_names_an_added_region_with_an_unreadable_start(tmp_path, position):
+    left = '<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n>'
+    right = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+             f'MARKER 2 {position} "Chorus" 1\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    summary = json.dumps(result['summary'])
+    assert not any(character.isdigit() for character in summary)
+    assert 'nan' not in summary.lower()
+    assert 'inf' not in summary.lower()
+    assert 'bar ' not in summary
+    assert 'Intro' not in summary
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'added',
+        'limit': 'unreadable',
+        'text': 'Chorus region added: position could not be read; this is not a bar',
+    }]
+    assert result['identical'] is False
+    assert any('Chorus' in json.dumps(entry) for entry in result['differences'])

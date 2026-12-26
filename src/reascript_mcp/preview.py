@@ -477,7 +477,7 @@ def _arrangement(raw):
     sources = []
     midi = None
     midi_seen = 0
-    tempo, markers, section_markers = [], [], []
+    tempo, markers, section_markers, region_starts = [], [], [], []
     tempo_envelope = False
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
@@ -584,6 +584,8 @@ def _arrangement(raw):
             markers.append(marker)
             if not region:
                 section_markers.append(marker)
+            elif marker['name']:
+                region_starts.append(marker)
         elif stack[-1] == 'TRACK' and key == 'NAME':
             track_stack[-1]['name'] = _file_name(rest) if rest else ''
         elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
@@ -613,7 +615,8 @@ def _arrangement(raw):
             track_iguids.append(entry.pop('iguid', None))
         item_iguids.append(track_iguids)
     return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
-                section_markers=section_markers, tracks=tracks, item_iguids=item_iguids)
+                section_markers=section_markers, region_starts=region_starts,
+                tracks=tracks, item_iguids=item_iguids)
 
 
 def _replace(path, left, right, diffs):
@@ -1321,6 +1324,25 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
     return lines
 
 
+def _added_region_lines(left, right):
+    """Name each region start whose id is not a region start on the left, in seconds if readable."""
+    seen = {region['id'] for region in left}
+    lines = []
+    for region in right:
+        if region['id'] in seen:
+            continue
+        seen.add(region['id'])
+        if not _known_position(region['position']):
+            lines.append(dict(
+                region=region['name'], change='added', limit='unreadable',
+                text=f"{region['name']} region added: position could not be read; this is not a bar"))
+            continue
+        lines.append(dict(
+            region=region['name'], change='added', limit='region',
+            text=f"{region['name']} region added: {region['position']} s; this is not a bar"))
+    return lines
+
+
 def _musician_summary(left, right, mix):
     """Positions observed at corresponding file-order slots. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
 
@@ -1428,6 +1450,7 @@ def _musician_summary(left, right, mix):
         elif ltrack['items'] and not rtrack['items']:
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], ltrack['items'], 'removed', left['section_markers'], metre))
+    lines.extend(_added_region_lines(left['region_starts'], right['region_starts']))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1515,8 +1538,12 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     If the source descriptions are unequal or empty, that line instead has
     `limit` `item-identity`, says the length was not compared because item
     identity is uncertain, and states no number, even when a length is unusable.
-    Added, removed or changed regions, region end lines and tempo envelopes are
-    not summarized.
+    A region start (a region line with a non-empty name) whose id is not a
+    region-start id on the left is named as added, in seconds, with `limit`
+    `region`, after any item lines and in right-side file order. That line is
+    not a bar, a section or a move. A non-finite region start has `limit`
+    `unreadable` instead and states no number. Removed or renamed regions,
+    region end lines and tempo envelopes are not yet handled.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
