@@ -2385,3 +2385,60 @@ def test_summary_names_a_removed_region_without_a_bar(tmp_path, position):
     }]
     assert result['identical'] is False
     assert any('Chorus' in json.dumps(entry) for entry in result['differences'])
+
+
+def _assert_shared_region_id_is_silent(result, position):
+    assert result['summary'] == []
+    summary = json.dumps(result['summary'])
+    if position != '0':
+        assert not any(character.isdigit() for character in summary)
+        assert 'nan' not in summary.lower()
+        assert 'inf' not in summary.lower()
+    for word in ('added', 'removed', 'renamed', 'bar ', 'end'):
+        assert word not in summary
+    assert result['identical'] is False
+    assert any('Chorus' in json.dumps(entry) for entry in result['differences'])
+
+
+@pytest.mark.parametrize('flags', [1, 9])
+@pytest.mark.parametrize('position', ['0', 'nan', 'inf', '-inf'])
+def test_summary_does_not_treat_an_empty_region_name_as_added_or_renamed(
+        tmp_path, position, flags):
+    left = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+            f'MARKER 2 0 "" {flags}\n>')
+    right = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+             f'MARKER 2 {position} "Chorus" {flags}\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    _assert_shared_region_id_is_silent(result, position)
+
+
+@pytest.mark.parametrize('flags', [1, 9])
+@pytest.mark.parametrize('position', ['0', 'nan', 'inf', '-inf'])
+def test_summary_does_not_treat_a_cleared_region_name_as_removed_or_renamed(
+        tmp_path, position, flags):
+    left = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+            f'MARKER 2 {position} "Chorus" {flags}\n>')
+    right = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+             f'MARKER 2 0 "" {flags}\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    _assert_shared_region_id_is_silent(result, position)
+
+
+def test_summary_still_names_an_added_region_when_the_id_is_new(tmp_path):
+    left = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+            'MARKER 2 0 "" 1\n>')
+    right = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+             'MARKER 2 0 "" 1\nMARKER 3 0 "Chorus" 1\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'added',
+        'limit': 'region',
+        'text': 'Chorus region added: 0.0 s; this is not a bar',
+    }]
+    assert 'bar ' not in json.dumps(result['summary'])
+    assert result['identical'] is False
+    assert any('Chorus' in json.dumps(entry) for entry in result['differences'])

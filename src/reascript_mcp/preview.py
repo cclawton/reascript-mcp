@@ -1453,10 +1453,10 @@ def _musician_summary(left, right, mix):
         elif ltrack['items'] and not rtrack['items']:
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], ltrack['items'], 'removed', left['section_markers'], metre))
-    # A region whose name was cleared keeps its id on the right, so it is not removed.
+    # An empty-name region line still holds its id, so an id on both sides is
+    # neither added nor removed, and no line is stated for it.
     lines.extend(_one_sided_region_lines(left['region_starts'], right['region_ids'], 'removed'))
-    lines.extend(_one_sided_region_lines(
-        right['region_starts'], {region['id'] for region in left['region_starts']}, 'added'))
+    lines.extend(_one_sided_region_lines(right['region_starts'], left['region_ids'], 'added'))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1544,13 +1544,15 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     If the source descriptions are unequal or empty, that line instead has
     `limit` `item-identity`, says the length was not compared because item
     identity is uncertain, and states no number, even when a length is unusable.
-    A region start (a region line with a non-empty name) whose id is not a
-    region-start id on the left is named as added, in seconds, with `limit`
-    `region`, after any item lines and in right-side file order. A region start
-    on the left whose id is not on any region line on the right is named as
-    removed in the same way, in left-side file order and before the added lines.
-    Those lines are not a bar, a section or a move. A non-finite region start
-    has `limit` `unreadable` instead and states no number. Renamed regions,
+    A region start (a region line with a non-empty name) whose id is not on
+    any region line on the left, including an empty-name line, is named as
+    added, in seconds, with `limit` `region`, after any item lines and in
+    right-side file order. A region start on the left whose id is not on any
+    region line on the right is named as removed in the same way, in left-side
+    file order and before the added lines. Those lines are not a bar, a section
+    or a move. A non-finite region start has `limit` `unreadable` instead and
+    states no number. An empty name on a shared id is not added, not removed
+    and not renamed, and `summary` states nothing for it. Renamed regions,
     region end lines and tempo envelopes are not yet handled.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
