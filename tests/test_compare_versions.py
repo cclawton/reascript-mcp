@@ -2442,3 +2442,60 @@ def test_summary_still_names_an_added_region_when_the_id_is_new(tmp_path):
     assert 'bar ' not in json.dumps(result['summary'])
     assert result['identical'] is False
     assert any('Chorus' in json.dumps(entry) for entry in result['differences'])
+
+
+@pytest.mark.parametrize('flags', [1, 9])
+@pytest.mark.parametrize('position', ['4', 'nan', 'inf', '-inf'])
+def test_summary_names_a_renamed_region_without_a_bar_or_an_end(tmp_path, position, flags):
+    left = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+            f'MARKER 2 0 "Verse" {flags}\n>')
+    right = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+             f'MARKER 2 {position} "Chorus" {flags}\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'from': 'Verse',
+        'change': 'renamed',
+        'limit': 'region',
+        'text': 'Verse region renamed to Chorus; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    assert not any(character.isdigit() for character in summary)
+    for word in ('nan', 'inf', 'bar ', 'end', 'moved'):
+        assert word not in summary.lower()
+    differences = json.dumps(result['differences'])
+    assert 'Verse' in differences
+    assert 'Chorus' in differences
+    assert result['identical'] is False
+
+
+def test_summary_does_not_rename_a_region_whose_name_is_unchanged(tmp_path):
+    def body(position):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+                f'MARKER 2 {position} "Chorus" 1\n>')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body(0), body(4))))
+    assert result['summary'] == []
+    summary = json.dumps(result['summary'])
+    for word in ('renamed', 'moved', 'bar', 'end'):
+        assert word not in summary
+    assert any(
+        'position' in json.dumps(entry) and entry['left'] != entry['right']
+        for entry in result['differences'])
+    assert result['identical'] is False
+
+
+@pytest.mark.parametrize('two_names', ['left', 'right'])
+def test_summary_does_not_rename_a_region_id_with_two_names(tmp_path, two_names):
+    single = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+              'MARKER 2 0 "Chorus" 1\n>')
+    double = ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n'
+              'MARKER 2 0 "Verse" 1\nMARKER 2 0 "Bridge" 1\n>')
+    left, right = (double, single) if two_names == 'left' else (single, double)
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == []
+    summary = json.dumps(result['summary'])
+    for word in ('renamed', 'added', 'removed'):
+        assert word not in summary

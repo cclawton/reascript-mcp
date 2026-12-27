@@ -1346,6 +1346,30 @@ def _one_sided_region_lines(regions, other_ids, change):
     return lines
 
 
+def _region_names(regions):
+    """Map each region id to its distinct non-empty names, in file order."""
+    names = {}
+    for region in regions:
+        known = names.setdefault(region['id'], [])
+        if region['name'] not in known:
+            known.append(region['name'])
+    return names
+
+
+def _renamed_region_lines(left_regions, right_regions):
+    """Name each region id with one name per side when those names differ."""
+    right_names = _region_names(right_regions)
+    lines = []
+    for region_id, names in _region_names(left_regions).items():
+        others = right_names.get(region_id, [])
+        if len(names) != 1 or len(others) != 1 or names == others:
+            continue
+        lines.append({
+            'region': others[0], 'from': names[0], 'change': 'renamed', 'limit': 'region',
+            'text': f'{names[0]} region renamed to {others[0]}; this is not a bar'})
+    return lines
+
+
 def _musician_summary(left, right, mix):
     """Positions observed at corresponding file-order slots. A bar is stated only for one shared x/4 metre; other maps are named, not guessed.
 
@@ -1454,8 +1478,9 @@ def _musician_summary(left, right, mix):
             lines.extend(_one_sided_item_lines(
                 ltrack['name'], ltrack['items'], 'removed', left['section_markers'], metre))
     # An empty-name region line still holds its id, so an id on both sides is
-    # neither added nor removed, and no line is stated for it.
+    # neither added nor removed. An empty name is never one side of a rename.
     lines.extend(_one_sided_region_lines(left['region_starts'], right['region_ids'], 'removed'))
+    lines.extend(_renamed_region_lines(left['region_starts'], right['region_starts']))
     lines.extend(_one_sided_region_lines(right['region_starts'], left['region_ids'], 'added'))
     lines.extend(_mix_summary(mix))
     return lines
@@ -1552,8 +1577,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     file order and before the added lines. Those lines are not a bar, a section
     or a move. A non-finite region start has `limit` `unreadable` instead and
     states no number. An empty name on a shared id is not added, not removed
-    and not renamed, and `summary` states nothing for it. Renamed regions,
-    region end lines and tempo envelopes are not yet handled.
+    and not renamed, and `summary` states nothing for it. A region id with
+    exactly one distinct non-empty name on each side is named as renamed when
+    those names differ, with `from` as the left name and `limit` `region`,
+    after the removed lines and before the added lines, in left-side file
+    order. That line states no position and is not a bar. The same name on both
+    sides, or two different non-empty names for the id on either side, gives
+    no line. Region end lines and tempo envelopes are not yet handled.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
