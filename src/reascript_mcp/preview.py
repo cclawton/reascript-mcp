@@ -381,11 +381,22 @@ def _tempo_line(rest):
 
 
 def _marker_line(rest):
+    """Return the marker entry, whether the line is a region (flags bit 0 set),
+    and whether any token follows the flags.
+
+    Flags are the first token after the name. Missing flags mean a marker.
+    The tokens after the flags are not interpreted or returned.
+    """
     fields = rest.split(maxsplit=2)
     if len(fields) < 2:
         raise ValueError('Invalid MARKER')
-    name = _file_name(fields[2]) if len(fields) == 3 else ''
-    return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name)
+    name, flags = '', []
+    if len(fields) == 3:
+        name = _file_name(fields[2])
+        quotes = 2 if fields[2][0] in "\"'`" else 0
+        flags = fields[2][len(name) + quotes:].split(maxsplit=1)
+    region = bool(flags and re.fullmatch(r'[+-]?\d+', flags[0]) and int(flags[0]) & 1)
+    return dict(id=_whole_number(fields[0]), position=float(fields[1]), name=name), region, len(flags) > 1
 
 
 def _hex_byte(token):
@@ -468,7 +479,9 @@ def _arrangement(raw):
     sources = []
     midi = None
     midi_seen = 0
-    tempo, markers = [], []
+    tempo, markers, section_markers, region_starts = [], [], [], []
+    region_ids = set()
+    region_lines = {}
     tempo_envelope = False
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
@@ -571,7 +584,15 @@ def _arrangement(raw):
         elif stack[-1] == 'REAPER_PROJECT' and key == 'TEMPO':
             tempo.append(_tempo_line(rest))
         elif stack[-1] == 'REAPER_PROJECT' and key == 'MARKER':
-            markers.append(_marker_line(rest))
+            marker, region, tailed = _marker_line(rest)
+            markers.append(marker)
+            if not region:
+                section_markers.append(marker)
+            else:
+                region_ids.add(marker['id'])
+                region_lines.setdefault(marker['id'], []).append((marker, tailed))
+                if marker['name']:
+                    region_starts.append(marker)
         elif stack[-1] == 'TRACK' and key == 'NAME':
             track_stack[-1]['name'] = _file_name(rest) if rest else ''
         elif item is not None and stack[-1] == 'ITEM' and key == 'NAME':
@@ -601,7 +622,8 @@ def _arrangement(raw):
             track_iguids.append(entry.pop('iguid', None))
         item_iguids.append(track_iguids)
     return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
-                tracks=tracks, item_iguids=item_iguids)
+                section_markers=section_markers, region_starts=region_starts,
+                region_ids=region_ids, region_lines=region_lines, tracks=tracks, item_iguids=item_iguids)
 
 
 def _replace(path, left, right, diffs):
@@ -1264,7 +1286,8 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
 
     Every item on both sides needs one valid IGUID, each side's IGUIDs must be
     unique, and at least one IGUID must match across the snapshots. Otherwise
-    the caller keeps the conservative item-count line.
+    the caller keeps the conservative item-count line. A matched item's changed
+    length follows those lines, in left-side file order.
     """
     if len(liguids) != len(ltrack['items']) or len(riguids) != len(rtrack['items']):
         return None
@@ -1281,8 +1304,111 @@ def _iguid_item_lines(ltrack, rtrack, liguids, riguids, left, right, metre):
              if iguid not in left_ids]
     if any(not item['name'] or item['position'] is None for item in removed + added):
         return None
-    return (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['markers'], metre)
-            + _one_sided_item_lines(ltrack['name'], added, 'added', right['markers'], metre))
+    lines = (_one_sided_item_lines(ltrack['name'], removed, 'removed', left['section_markers'], metre)
+             + _one_sided_item_lines(ltrack['name'], added, 'added', right['section_markers'], metre))
+    right_items = dict(zip(riguids, rtrack['items']))
+    for litem, iguid in zip(ltrack['items'], liguids):
+        ritem = right_items.get(iguid)
+        if ritem is None or not litem['name'] or litem['name'] != ritem['name']:
+            continue
+        if litem['length'] == ritem['length']:
+            continue
+        if not litem['sources'] or litem['sources'] != ritem['sources']:
+            lines.append(dict(
+                track=ltrack['name'], item=litem['name'], change='length', limit='item-identity',
+                text=(f"{ltrack['name']}, {litem['name']} length was not compared; "
+                      'item identity is uncertain')))
+        elif _known_length(litem['length']) and _known_length(ritem['length']):
+            lines.append(dict(
+                track=ltrack['name'], item=litem['name'], change='length', limit='duration',
+                text=(f"{ltrack['name']}, {litem['name']} length {litem['length']} s "
+                      f"to {ritem['length']} s; this is a duration, not a bar")))
+        else:
+            lines.append(dict(
+                track=ltrack['name'], item=litem['name'], change='length', limit='unreadable',
+                text=(f"{ltrack['name']}, {litem['name']} length could not be read; "
+                      'this is a duration, not a bar')))
+    return lines
+
+
+def _one_sided_region_lines(regions, other_ids, change):
+    """Name each region start whose id is not in other_ids, in seconds if readable."""
+    seen = set(other_ids)
+    lines = []
+    for region in regions:
+        if region['id'] in seen:
+            continue
+        seen.add(region['id'])
+        if not _known_position(region['position']):
+            lines.append(dict(
+                region=region['name'], change=change, limit='unreadable',
+                text=f"{region['name']} region {change}: position could not be read; this is not a bar"))
+            continue
+        lines.append(dict(
+            region=region['name'], change=change, limit='region',
+            text=f"{region['name']} region {change}: {region['position']} s; this is not a bar"))
+    return lines
+
+
+def _region_names(regions):
+    """Map each region id to its distinct non-empty names, in file order."""
+    names = {}
+    for region in regions:
+        known = names.setdefault(region['id'], [])
+        if region['name'] not in known:
+            known.append(region['name'])
+    return names
+
+
+def _renamed_region_lines(left_regions, right_regions):
+    """Name each region id with one name per side when those names differ."""
+    right_names = _region_names(right_regions)
+    lines = []
+    for region_id, names in _region_names(left_regions).items():
+        others = right_names.get(region_id, [])
+        if len(names) != 1 or len(others) != 1 or names == others:
+            continue
+        lines.append({
+            'region': others[0], 'from': names[0], 'change': 'renamed', 'limit': 'region',
+            'text': f'{names[0]} region renamed to {others[0]}; this is not a bar'})
+    return lines
+
+
+def _paired_region_ends(region_lines):
+    """Map each paired region id to its name and end position, in file order.
+
+    A pair is exactly one line with a tail (the start) and one line with an
+    empty name and no tail (the end), and no other region line with that id.
+    """
+    pairs = {}
+    for region_id, entries in region_lines.items():
+        starts = [marker for marker, tailed in entries if tailed]
+        ends = [marker for marker, tailed in entries if not tailed and not marker['name']]
+        if len(entries) == 2 and len(starts) == len(ends) == 1:
+            pairs[region_id] = starts[0]['name'], ends[0]['position']
+    return pairs
+
+
+def _region_end_lines(left_lines, right_lines):
+    """Name a changed end position, in seconds, for each region id paired on both
+    sides under one shared non-empty name."""
+    right_pairs = _paired_region_ends(right_lines)
+    lines = []
+    for region_id, (name, before) in _paired_region_ends(left_lines).items():
+        other, after = right_pairs.get(region_id, ('', None))
+        if not name or name != other:
+            continue
+        if before == after:
+            continue
+        if not (_known_position(before) and _known_position(after)):
+            lines.append(dict(
+                region=name, change='end', limit='unreadable',
+                text=f'{name} region end: position could not be read; this is not a bar'))
+            continue
+        lines.append(dict(
+            region=name, change='end', limit='region',
+            text=f'{name} region end: before {before} s; after {after} s; this is not a bar'))
+    return lines
 
 
 def _musician_summary(left, right, mix):
@@ -1290,7 +1416,8 @@ def _musician_summary(left, right, mix):
 
     File order is not item identity. Unequal item counts produce no zipped
     file-order position or length lines at all: only IGUID-established
-    added/removed lines, or the conservative `item-count` line, are reported.
+    added/removed and matched-length lines, or the conservative `item-count`
+    line, are reported.
     A named item is added, not a move, when the left side of that track has no items.
     It is removed, not a move, when the right side has no items. A one-sided or
     IGUID-named item with a non-finite position is named with `limit`
@@ -1302,6 +1429,12 @@ def _musician_summary(left, right, mix):
     A longer list, when the other side still has items, names the inserted or
     removed item only when unique valid matching IGUIDs establish identity;
     otherwise it states both counts and does not name the item.
+    With that identity, a same-named matched item whose length changed is named
+    in seconds with `limit` `duration`, after the added/removed lines, when both
+    sources match and both lengths are known. A missing, non-finite or negative
+    length there is `unreadable` and states no number. Unequal or empty sources
+    there are `item-identity`, even when a length is unusable: the line says the
+    length was not compared and states no number.
     """
     metre = (_quarter_metre(left['tempo'])
              if left['tempo'] == right['tempo']
@@ -1335,8 +1468,8 @@ def _musician_summary(left, right, mix):
                         if left_at is None or right_at is None:
                             limit, reason = 'off-grid', 'musical position was not calculated'
                         else:
-                            section = _section_at(left['markers'], before)
-                            if section and section == _section_at(right['markers'], after):
+                            section = _section_at(left['section_markers'], before)
+                            if section and section == _section_at(right['section_markers'], after):
                                 entry.update(section=section, left=left_at, right=right_at,
                                              text=f"{label}, {section}: before {_place_text(left_at)}; "
                                                   f"after {_place_text(right_at)}")
@@ -1381,10 +1514,16 @@ def _musician_summary(left, right, mix):
                           f'which item was {which} is not named')))
         elif not ltrack['items'] and rtrack['items']:
             lines.extend(_one_sided_item_lines(
-                ltrack['name'], rtrack['items'], 'added', right['markers'], metre))
+                ltrack['name'], rtrack['items'], 'added', right['section_markers'], metre))
         elif ltrack['items'] and not rtrack['items']:
             lines.extend(_one_sided_item_lines(
-                ltrack['name'], ltrack['items'], 'removed', left['markers'], metre))
+                ltrack['name'], ltrack['items'], 'removed', left['section_markers'], metre))
+    # An empty-name region line still holds its id, so an id on both sides is
+    # neither added nor removed. An empty name is never one side of a rename.
+    lines.extend(_one_sided_region_lines(left['region_starts'], right['region_ids'], 'removed'))
+    lines.extend(_renamed_region_lines(left['region_starts'], right['region_starts']))
+    lines.extend(_region_end_lines(left['region_lines'], right['region_lines']))
+    lines.extend(_one_sided_region_lines(right['region_starts'], left['region_ids'], 'added'))
     lines.extend(_mix_summary(mix))
     return lines
 
@@ -1427,7 +1566,8 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     a large finite off-beat position is not rounded onto a beat. An off-beat
     position sets `off-grid`, and no single marker sets `section`. Only markers
     with finite numeric positions can supply a section name; `nan`, `inf` and
-    `-inf` markers are ignored. Those cases do not
+    `-inf` markers are ignored. A region (MARKER flags bit 0 set) is not a
+    section marker. Those cases do not
     invent a bar. A changed fader or mute names the track and sets `limit` to
     `no-position`.
     An unreadable fader names the track, sets `limit` to `unreadable`, and does
@@ -1462,8 +1602,46 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     the inserted or removed item only when every item has a valid IGUID, each
     side's IGUIDs are unique, and at least one IGUID matches across the
     snapshots. Otherwise it states both counts and does not name which item was
-    inserted or removed. That line is not a move and not a bar. Tempo envelopes
-    are not summarized.
+    inserted or removed. That line is not a move and not a bar. Under the same
+    IGUID rules, an item matched on both sides with the same name and the same
+    non-empty source description reports a changed length in seconds with
+    `limit` `duration`, after any added or removed lines and in left-side file
+    order. Its position change is not reported. If either length is missing,
+    non-finite or negative, that line has `limit` `unreadable` and no number.
+    If the source descriptions are unequal or empty, that line instead has
+    `limit` `item-identity`, says the length was not compared because item
+    identity is uncertain, and states no number, even when a length is unusable.
+    A region start (a region line with a non-empty name) whose id is not on
+    any region line on the left, including an empty-name line, is named as
+    added, in seconds, with `limit` `region`, after any item lines and in
+    right-side file order. A region start on the left whose id is not on any
+    region line on the right is named as removed in the same way, in left-side
+    file order and before the added lines. Those lines are not a bar, a section
+    or a move. A non-finite region start has `limit` `unreadable` instead and
+    states no number. An empty name on a shared id is not added, not removed
+    and not renamed, and `summary` states nothing for it unless it is the
+    paired end below. A region id with
+    exactly one distinct non-empty name on each side is named as renamed when
+    those names differ, with `from` as the left name and `limit` `region`,
+    after the removed lines and before the added lines, in left-side file
+    order. That line states no position and is not a bar. The same name on both
+    sides, or two different non-empty names for the id on either side, gives
+    no rename line. A region end is named, with `change` `end` and `limit`
+    `region`, as its before and after positions in seconds only when both
+    sides have the documented pair for that id and the same single non-empty
+    name, and the end positions differ. The pair is exactly one region line
+    with tokens after its flags (the start) and one region line with an empty
+    name and nothing after its flags (the end), with no other region line for
+    that id. The tokens after the flags are not interpreted or returned.
+    Equal end positions state nothing: `inf` and `-inf` compare equal to
+    themselves and state nothing. If the end positions are not equal and either
+    is missing or non-finite, `limit` is `unreadable` and no number is stated.
+    `nan` does not equal `nan`, so two `nan` ends are not equal, `limit` is
+    `unreadable`, no number is stated, and the projects are not identical. End lines come after the renamed lines and before the
+    added lines, in left-side file order, and no bar is invented. Not yet
+    handled: a region end when the names differ, when the named line has no
+    tokens after its flags, or when only one side has the pair; and tempo
+    envelopes.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
