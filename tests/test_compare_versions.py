@@ -2499,3 +2499,183 @@ def test_summary_does_not_rename_a_region_id_with_two_names(tmp_path, two_names)
     summary = json.dumps(result['summary'])
     for word in ('renamed', 'added', 'removed'):
         assert word not in summary
+
+
+_REGION_GUID = '{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}'
+_REGION_TAIL = f'9 0 1 B {_REGION_GUID} 0'
+
+
+def _region_project(*markers):
+    lines = ''.join(f'MARKER {marker}\n' for marker in markers)
+    return f'<REAPER_PROJECT 0.1\nTEMPO 120 4 4\nMARKER 1 0 "Intro" 0\n{lines}>'
+
+
+@pytest.mark.parametrize('tail, end_flags', [(_REGION_TAIL, 9), ('1 0', 1)])
+def test_summary_names_a_region_end_in_seconds_without_a_bar(tmp_path, tail, end_flags):
+    def body(end):
+        return _region_project(f'2 0 "Chorus" {tail}', f'2 {end} "" {end_flags}')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body(4), body(8))))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'end',
+        'limit': 'region',
+        'text': 'Chorus region end: before 4.0 s; after 8.0 s; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    for word in ('bar ', 'moved', _REGION_GUID):
+        assert word not in summary
+    differences = json.dumps(result['differences'])
+    assert '4.0' in differences
+    assert '8.0' in differences
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
+@pytest.mark.parametrize('token', ['nan', 'inf', '-inf'])
+@pytest.mark.parametrize('side', ['left', 'right'])
+def test_summary_names_an_unreadable_region_end_without_a_number(tmp_path, side, token):
+    def body(end):
+        return _region_project(f'2 0 "Chorus" {_REGION_TAIL}', f'2 {end} "" 9')
+
+    before, after = (token, 8) if side == 'left' else (4, token)
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body(before), body(after))))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'end',
+        'limit': 'unreadable',
+        'text': 'Chorus region end: position could not be read; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    assert not any(character.isdigit() for character in summary)
+    for word in ('nan', 'inf', 'bar ', 'moved'):
+        assert word not in summary.lower()
+    assert _REGION_GUID not in summary
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
+def _assert_only_a_rename(result):
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'from': 'Verse',
+        'change': 'renamed',
+        'limit': 'region',
+        'text': 'Verse region renamed to Chorus; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    assert not any(character.isdigit() for character in summary)
+    for word in ('end', 'bar ', 'moved', _REGION_GUID):
+        assert word not in summary
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+
+
+def test_summary_does_not_state_a_region_end_for_a_short_empty_line(tmp_path):
+    left = _region_project('2 0 "Verse" 1', '2 4 "" 1')
+    right = _region_project('2 0 "Chorus" 1', '2 8 "" 1')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    _assert_only_a_rename(result)
+    assert not (tmp_path / 'Media').exists()
+
+
+def test_summary_does_not_state_a_region_end_when_the_name_changed(tmp_path):
+    left = _region_project(f'2 0 "Verse" {_REGION_TAIL}', '2 4 "" 9')
+    right = _region_project(f'2 0 "Chorus" {_REGION_TAIL}', '2 8 "" 9')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    _assert_only_a_rename(result)
+    assert not (tmp_path / 'Media').exists()
+
+
+def test_summary_does_not_treat_a_tailed_empty_name_as_an_end(tmp_path):
+    left = _region_project(f'2 0 "Chorus" {_REGION_TAIL}')
+    right = _region_project(f'2 0 "" {_REGION_TAIL}')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == []
+    summary = json.dumps(result['summary'])
+    for word in ('end', 'added', 'removed', 'renamed', _REGION_GUID):
+        assert word not in summary
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
+def test_summary_does_not_state_an_unchanged_region_end(tmp_path):
+    def body(start):
+        return _region_project(f'2 {start} "Chorus" {_REGION_TAIL}', '2 4 "" 9')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body(0), body(2))))
+    assert result['summary'] == []
+    assert result['differences'] == [
+        {'path': 'markers[1].position', 'left': 0.0, 'right': 2.0}]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
+def test_summary_does_not_state_a_region_end_when_only_one_side_has_the_pair(tmp_path):
+    left = _region_project(f'2 0 "Chorus" {_REGION_TAIL}', '2 4 "" 9')
+    right = _region_project(f'2 0 "Chorus" {_REGION_TAIL}')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == []
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
+def test_summary_places_a_region_end_before_an_added_region(tmp_path):
+    start = f'2 0 "Chorus" {_REGION_TAIL}'
+    left = _region_project(start, '2 4 "" 9')
+    right = _region_project(start, '2 8 "" 9', '3 0 "Bridge" 1')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'end',
+        'limit': 'region',
+        'text': 'Chorus region end: before 4.0 s; after 8.0 s; this is not a bar',
+    }, {
+        'region': 'Bridge',
+        'change': 'added',
+        'limit': 'region',
+        'text': 'Bridge region added: 0.0 s; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    for word in ('bar ', 'moved', _REGION_GUID):
+        assert word not in summary
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
+@pytest.mark.parametrize('token', ['inf', '-inf'])
+def test_summary_does_not_state_an_equal_nonfinite_region_end(tmp_path, token):
+    body = _region_project(f'2 0 "Chorus" {_REGION_TAIL}', f'2 {token} "" 9')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body)))
+    assert result['summary'] == []
+    assert result['identical'] is True
+
+
+def test_summary_names_two_nan_region_ends_as_unreadable_without_a_number(tmp_path):
+    body = _region_project(f'2 0 "Chorus" {_REGION_TAIL}', '2 nan "" 9')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, body)))
+    assert result['summary'] == [{
+        'region': 'Chorus',
+        'change': 'end',
+        'limit': 'unreadable',
+        'text': 'Chorus region end: position could not be read; this is not a bar',
+    }]
+    summary = json.dumps(result['summary'])
+    assert not any(character.isdigit() for character in summary)
+    for word in ('nan', 'inf'):
+        assert word not in summary.lower()
+    assert result['identical'] is False
+    assert result['mix'] == {'identical': True, 'tracks': []}
