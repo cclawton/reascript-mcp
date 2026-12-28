@@ -482,7 +482,7 @@ def _arrangement(raw):
     tempo, markers, section_markers, region_starts = [], [], [], []
     region_ids = set()
     region_lines = {}
-    tempo_envelope = False
+    tempo_envelope, tempo_envelope_lines = False, []
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
         line = line.strip()
@@ -491,6 +491,8 @@ def _arrangement(raw):
         error = f'Invalid RPP chunk at line {number}'
         if closed or '\0' in line:
             raise ValueError(error)
+        if 'TEMPOENVEX' in stack and (line != '>' or stack[-1] != 'TEMPOENVEX'):
+            tempo_envelope_lines.append(line)  # Compared only; never returned.
         fields = line.split(maxsplit=1)
         key, rest = fields[0], fields[1] if len(fields) == 2 else ''
         if key.startswith('<'):
@@ -621,7 +623,8 @@ def _arrangement(raw):
         for entry in track['items']:
             track_iguids.append(entry.pop('iguid', None))
         item_iguids.append(track_iguids)
-    return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
+    return dict(tempo=tempo, tempo_envelope=tempo_envelope,
+                tempo_envelope_lines=tempo_envelope_lines, markers=markers,
                 section_markers=section_markers, region_starts=region_starts,
                 region_ids=region_ids, region_lines=region_lines, tracks=tracks, item_iguids=item_iguids)
 
@@ -651,6 +654,8 @@ def _arrangement_diff(left, right):
         _replace('tempo', left['tempo'], right['tempo'], diffs)
     if left['tempo_envelope'] != right['tempo_envelope']:
         _replace('tempo_envelope', left['tempo_envelope'], right['tempo_envelope'], diffs)
+    elif left['tempo_envelope_lines'] != right['tempo_envelope_lines']:
+        diffs.append(dict(path='tempo_envelope_contents', left=None, right=None, limit='unlisted'))
     _diff_entries('markers', left['markers'], right['markers'], diffs, ('id', 'position', 'name'))
     for index in _diff_entries('tracks', left['tracks'], right['tracks'], diffs, ('name',)):
         _diff_entries(f'tracks[{index}].items', left['tracks'][index]['items'],
@@ -1449,6 +1454,11 @@ def _musician_summary(left, right, mix):
             change='tempo-envelope', limit='tempo-map',
             text=(f'tempo envelope before {before}; after {after}; '
                   'envelope points are not listed; this is not a bar')))
+    elif left['tempo_envelope_lines'] != right['tempo_envelope_lines']:
+        lines.append(dict(
+            change='tempo-envelope', limit='tempo-map',
+            text=('tempo envelope contents differ; '
+                  'envelope points are not listed; this is not a bar')))
     for index, (ltrack, rtrack) in enumerate(zip(left['tracks'], right['tracks'])):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
             continue
@@ -1660,9 +1670,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     named first, with `change` `tempo-envelope` and `limit` `tempo-map`, as
     absent or present before and after, and `differences` gains a
     `tempo_envelope` entry holding only booleans. That line is not a bar, and
-    envelope points are never copied. When both sides have a chunk, the points
-    are not compared and no envelope line is added. Not yet handled: comparing
-    tempo-envelope points when both sides have a chunk.
+    envelope points are never copied. When both sides have a chunk, their
+    non-blank stripped inner lines are compared in file order without being
+    interpreted. Equal lines add nothing. Different lines are named first, with
+    the same `change` and `limit`, as contents that differ, and `differences`
+    gains a `tempo_envelope_contents` entry with null sides and `limit`
+    `unlisted`. The lines are not listed or hashed, and no bar or bpm is
+    invented. Not yet: reading a tempo envelope as bars or bpm.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

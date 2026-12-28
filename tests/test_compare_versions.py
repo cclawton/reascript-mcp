@@ -805,23 +805,67 @@ def test_summary_names_a_left_only_tempo_envelope_without_its_points(tmp_path):
     assert not (tmp_path / 'riff.wav').exists()
 
 
+def test_summary_names_different_tempo_envelope_contents_without_listing_them(tmp_path):
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99'),
+        _envelope_project('PT 9.5 88.25 1 OTHER99'))))
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope contents differ; '
+                'envelope points are not listed; this is not a bar',
+    }]
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
+    assert result['differences'] == [{
+        'path': 'tempo_envelope_contents', 'left': None, 'right': None, 'limit': 'unlisted'}]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    dumped = json.dumps(result)
+    for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99', 'PT'):
+        assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
+def test_summary_says_nothing_when_tempo_envelope_contents_match(tmp_path):
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99\nPT 9.5 88.25 1 OTHER99'),
+        _envelope_project('    PT 8.25 137.5 1 SHAPE99\n\n\tPT 9.5 88.25 1 OTHER99  '))))
+    assert result['summary'] == []
+    assert result['differences'] == []
+    assert result['identical'] is True
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    dumped = json.dumps(result)
+    for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99', 'PT'):
+        assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
 def test_summary_does_not_copy_tempo_envelope_points_when_both_sides_have_one(tmp_path):
     result = preview.compare_versions(*map(str, _pair(
         tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99'),
         _envelope_project('PT 9.5 88.25 1 OTHER99', position=2))))
     assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope contents differ; '
+                'envelope points are not listed; this is not a bar',
+    }, {
         'track': 'Guitar',
         'item': 'riff',
         'change': 'position',
         'limit': 'tempo-map',
         'text': 'Guitar, riff: before 0.0 s; after 2.0 s; musical position was not calculated',
     }]
-    assert 'bar' not in result['summary'][0]['text']
+    assert 'bar' not in result['summary'][1]['text']
+    assert result['differences'] == [
+        {'path': 'tempo_envelope_contents', 'left': None, 'right': None, 'limit': 'unlisted'},
+        {'path': 'tracks[0].items[0].position', 'left': 0.0, 'right': 2.0},
+    ]
     assert 'tempo_envelope' not in [entry['path'] for entry in result['differences']]
     assert result['mix'] == {'identical': True, 'tracks': []}
     assert result['identical'] is False
     dumped = json.dumps(result)
-    for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99'):
+    for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99', 'PT'):
         assert point not in dumped
     assert not (tmp_path / 'riff.wav').exists()
 
