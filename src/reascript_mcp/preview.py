@@ -1644,8 +1644,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     the named line has no tokens after its flags, including when both sides
     share that single non-empty name and the empty-name line's position
     changed: `summary` states no end, no number and no bar, and the position
-    change remains in `differences`. Not yet handled: a region end when only
-    one side has the pair; and tempo envelopes.
+    change remains in `differences`. A region end is not stated when only one
+    side has the documented pair, whether that pair is on the left or the
+    right: `summary` states no end, no number and no bar, and the one-sided
+    marker remains in `differences`. Not yet handled: tempo envelopes.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)

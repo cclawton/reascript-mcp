@@ -2646,6 +2646,24 @@ def test_summary_does_not_state_a_region_end_when_only_one_side_has_the_pair(tmp
     assert not (tmp_path / 'Media').exists()
 
 
+def test_summary_does_not_state_a_region_end_when_only_the_right_side_has_the_pair(
+        tmp_path):
+    left = _region_project(f'2 0 "Chorus" {_REGION_TAIL}')
+    right = _region_project(f'2 0 "Chorus" {_REGION_TAIL}', '2 4 "" 9')
+
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == []
+    summary = json.dumps(result['summary'])
+    assert not any(character.isdigit() for character in summary)
+    for word in ('end', 'bar', 'moved', 'added', 'removed', 'renamed', _REGION_GUID):
+        assert word not in summary
+    assert result['differences']
+    assert '4.0' in json.dumps(result['differences'])
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    assert not (tmp_path / 'Media').exists()
+
+
 def test_summary_places_a_region_end_before_an_added_region(tmp_path):
     start = f'2 0 "Chorus" {_REGION_TAIL}'
     left = _region_project(start, '2 4 "" 9')
