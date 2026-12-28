@@ -743,9 +743,87 @@ def test_summary_never_guesses_bars_with_tempo_envelope(tmp_path, sides, points)
 
     result = preview.compare_versions(*map(str, _pair(
         tmp_path, project(0, sides[0]), project(2, sides[1]))))
-    entry, = result['summary']
+    if sides[0] == sides[1]:
+        entry, = result['summary']
+    else:
+        envelope, entry = result['summary']
+        before, after = ('present' if side else 'absent' for side in sides)
+        assert envelope == {
+            'change': 'tempo-envelope',
+            'limit': 'tempo-map',
+            'text': f'tempo envelope before {before}; after {after}; '
+                    'envelope points are not listed; this is not a bar',
+        }
+    assert entry['change'] == 'position'
     assert entry['limit'] == 'tempo-map'
     assert 'left' not in entry and 'right' not in entry and 'bar' not in entry['text']
+
+
+def _envelope_project(points=None, position=0):
+    chunk = '' if points is None else f'<TEMPOENVEX\n{points}\n>\n'
+    return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n' + chunk +
+            'MARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\n'
+            f'POSITION {position}\nLENGTH 1\nNAME "riff"\n'
+            '<SOURCE WAVE\nFILE "riff.wav"\n>\n>\n>\n>')
+
+
+def test_summary_names_a_one_sided_tempo_envelope_without_its_points(tmp_path):
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, _envelope_project(), _envelope_project('PT 8.25 137.5 1 SHAPE99'))))
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope before absent; after present; '
+                'envelope points are not listed; this is not a bar',
+    }]
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
+    assert result['differences'] == [{'path': 'tempo_envelope', 'left': False, 'right': True}]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    dumped = json.dumps(result)
+    for point in ('137.5', '8.25', 'SHAPE99', 'PT'):
+        assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
+def test_summary_names_a_left_only_tempo_envelope_without_its_points(tmp_path):
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99'), _envelope_project())))
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope before present; after absent; '
+                'envelope points are not listed; this is not a bar',
+    }]
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
+    assert result['differences'] == [{'path': 'tempo_envelope', 'left': True, 'right': False}]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    dumped = json.dumps(result)
+    for point in ('137.5', '8.25', 'SHAPE99', 'PT'):
+        assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
+def test_summary_does_not_copy_tempo_envelope_points_when_both_sides_have_one(tmp_path):
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99'),
+        _envelope_project('PT 9.5 88.25 1 OTHER99', position=2))))
+    assert result['summary'] == [{
+        'track': 'Guitar',
+        'item': 'riff',
+        'change': 'position',
+        'limit': 'tempo-map',
+        'text': 'Guitar, riff: before 0.0 s; after 2.0 s; musical position was not calculated',
+    }]
+    assert 'bar' not in result['summary'][0]['text']
+    assert 'tempo_envelope' not in [entry['path'] for entry in result['differences']]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    dumped = json.dumps(result)
+    for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99'):
+        assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
 
 
 def test_summary_does_not_guess_a_bar_when_the_tempo_map_changes(tmp_path):

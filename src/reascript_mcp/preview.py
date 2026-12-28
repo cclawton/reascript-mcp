@@ -649,6 +649,8 @@ def _arrangement_diff(left, right):
     diffs = []
     if left['tempo'] != right['tempo']:
         _replace('tempo', left['tempo'], right['tempo'], diffs)
+    if left['tempo_envelope'] != right['tempo_envelope']:
+        _replace('tempo_envelope', left['tempo_envelope'], right['tempo_envelope'], diffs)
     _diff_entries('markers', left['markers'], right['markers'], diffs, ('id', 'position', 'name'))
     for index in _diff_entries('tracks', left['tracks'], right['tracks'], diffs, ('name',)):
         _diff_entries(f'tracks[{index}].items', left['tracks'][index]['items'],
@@ -1440,6 +1442,13 @@ def _musician_summary(left, right, mix):
              if left['tempo'] == right['tempo']
              and not left['tempo_envelope'] and not right['tempo_envelope'] else None)
     lines = []
+    if left['tempo_envelope'] != right['tempo_envelope']:
+        before, after = ('present' if side['tempo_envelope'] else 'absent'
+                         for side in (left, right))
+        lines.append(dict(
+            change='tempo-envelope', limit='tempo-map',
+            text=(f'tempo envelope before {before}; after {after}; '
+                  'envelope points are not listed; this is not a bar')))
     for index, (ltrack, rtrack) in enumerate(zip(left['tracks'], right['tracks'])):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
             continue
@@ -1647,7 +1656,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     change remains in `differences`. A region end is not stated when only one
     side has the documented pair, whether that pair is on the left or the
     right: `summary` states no end, no number and no bar, and the one-sided
-    marker remains in `differences`. Not yet handled: tempo envelopes.
+    marker remains in `differences`. A TEMPOENVEX chunk on only one side is
+    named first, with `change` `tempo-envelope` and `limit` `tempo-map`, as
+    absent or present before and after, and `differences` gains a
+    `tempo_envelope` entry holding only booleans. That line is not a bar, and
+    envelope points are never copied. When both sides have a chunk, the points
+    are not compared and no envelope line is added. Not yet handled: comparing
+    tempo-envelope points when both sides have a chunk.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
