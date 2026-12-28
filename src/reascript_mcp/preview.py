@@ -1638,10 +1638,14 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     is missing or non-finite, `limit` is `unreadable` and no number is stated.
     `nan` does not equal `nan`, so two `nan` ends are not equal, `limit` is
     `unreadable`, no number is stated, and the projects are not identical. End lines come after the renamed lines and before the
-    added lines, in left-side file order, and no bar is invented. Not yet
-    handled: a region end when the names differ, when the named line has no
-    tokens after its flags, or when only one side has the pair; and tempo
-    envelopes.
+    added lines, in left-side file order, and no bar is invented. A region
+    end is not stated when the names differ: the rename line, if any, states
+    no position and no end, and is not a bar. A region end is not stated when
+    the named line has no tokens after its flags, including when both sides
+    share that single non-empty name and the empty-name line's position
+    changed: `summary` states no end, no number and no bar, and the position
+    change remains in `differences`. Not yet handled: a region end when only
+    one side has the pair; and tempo envelopes.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
