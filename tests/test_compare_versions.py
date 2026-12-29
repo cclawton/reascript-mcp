@@ -813,7 +813,7 @@ def test_summary_names_different_tempo_envelope_contents_without_listing_them(tm
         'change': 'tempo-envelope',
         'limit': 'tempo-map',
         'text': 'tempo envelope contents differ; '
-                'envelope points are not listed; this is not a bar',
+                'envelope points are not listed; this is not a bar or a bpm',
     }]
     assert not any(character.isdigit() for character in result['summary'][0]['text'])
     assert result['differences'] == [{
@@ -822,6 +822,32 @@ def test_summary_names_different_tempo_envelope_contents_without_listing_them(tm
     assert result['identical'] is False
     dumped = json.dumps(result)
     for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99', 'PT'):
+        assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
+def test_summary_does_not_turn_a_tempo_point_into_a_bar_or_a_bpm(tmp_path):
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, _envelope_project('PT 2.0 90 1 262148'),
+        _envelope_project('PT 2.0 140 1 196612'))))
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope contents differ; '
+                'envelope points are not listed; this is not a bar or a bpm',
+    }]
+    text = result['summary'][0]['text']
+    assert not any(character.isdigit() for character in text)
+    assert 'bar 2' not in text
+    assert 'beat' not in text
+    assert result['differences'] == [{
+        'path': 'tempo_envelope_contents', 'left': None, 'right': None, 'limit': 'unlisted'}]
+    assert 'tempo' not in [entry['path'] for entry in result['differences']]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    # The returned paths include pytest's numbered temp directory, such as pytest-90.
+    dumped = json.dumps(result).replace(str(tmp_path), '')
+    for point in ('90', '140', '262148', '196612', '2.0', 'PT'):
         assert point not in dumped
     assert not (tmp_path / 'riff.wav').exists()
 
@@ -848,7 +874,7 @@ def test_summary_does_not_copy_tempo_envelope_points_when_both_sides_have_one(tm
         'change': 'tempo-envelope',
         'limit': 'tempo-map',
         'text': 'tempo envelope contents differ; '
-                'envelope points are not listed; this is not a bar',
+                'envelope points are not listed; this is not a bar or a bpm',
     }, {
         'track': 'Guitar',
         'item': 'riff',

@@ -1458,7 +1458,7 @@ def _musician_summary(left, right, mix):
         lines.append(dict(
             change='tempo-envelope', limit='tempo-map',
             text=('tempo envelope contents differ; '
-                  'envelope points are not listed; this is not a bar')))
+                  'envelope points are not listed; this is not a bar or a bpm')))
     for index, (ltrack, rtrack) in enumerate(zip(left['tracks'], right['tracks'])):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
             continue
@@ -1673,10 +1673,10 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     envelope points are never copied. When both sides have a chunk, their
     non-blank stripped inner lines are compared in file order without being
     interpreted. Equal lines add nothing. Different lines are named first, with
-    the same `change` and `limit`, as contents that differ, and `differences`
-    gains a `tempo_envelope_contents` entry with null sides and `limit`
-    `unlisted`. The lines are not listed or hashed, and no bar or bpm is
-    invented. Not yet: reading a tempo envelope as bars or bpm.
+    the same `change` and `limit`, as contents that differ and as not a bar or
+    a bpm, and `differences` gains a `tempo_envelope_contents` entry with null
+    sides and `limit` `unlisted`. The lines are not listed or hashed, and no
+    bar or bpm is invented. Not yet: reading a tempo envelope as bars or bpm.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
