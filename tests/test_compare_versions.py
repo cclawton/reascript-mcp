@@ -852,6 +852,31 @@ def test_summary_does_not_turn_a_tempo_point_into_a_bar_or_a_bpm(tmp_path):
     assert not (tmp_path / 'riff.wav').exists()
 
 
+def test_summary_does_not_turn_tempo_envelope_header_tokens_into_a_bar_or_a_bpm(tmp_path):
+    left = _envelope_project('PT 4 100 1')
+    right = left.replace('<TEMPOENVEX\n', '<TEMPOENVEX 9.25 7 HDR9\n')
+    assert right != left
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope contents differ; '
+                'envelope points are not listed; this is not a bar or a bpm',
+    }]
+    text = result['summary'][0]['text']
+    assert not any(character.isdigit() for character in text)
+    assert 'bar' not in text.replace('not a bar', '')
+    assert result['differences'] == [{
+        'path': 'tempo_envelope_contents', 'left': None, 'right': None, 'limit': 'unlisted'}]
+    assert 'tempo' not in [entry['path'] for entry in result['differences']]
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['identical'] is False
+    dumped = json.dumps(result).replace(str(tmp_path), '')
+    for token in ('9.25', 'HDR9', 'PT'):
+        assert token not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
 def test_summary_says_nothing_when_tempo_envelope_contents_match(tmp_path):
     result = preview.compare_versions(*map(str, _pair(
         tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99\nPT 9.5 88.25 1 OTHER99'),
@@ -863,6 +888,22 @@ def test_summary_says_nothing_when_tempo_envelope_contents_match(tmp_path):
     dumped = json.dumps(result)
     for point in ('137.5', '8.25', 'SHAPE99', '88.25', '9.5', 'OTHER99', 'PT'):
         assert point not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
+def test_summary_says_nothing_when_tempo_envelope_header_tokens_match(tmp_path):
+    project = _envelope_project('PT 4 100 1')
+    left = project.replace('<TEMPOENVEX\n', '<TEMPOENVEX 9.25 7 HDR9\n')
+    right = project.replace('<TEMPOENVEX\n', '<TEMPOENVEX   9.25 7 HDR9\n')
+    assert len({project, left, right}) == 3
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['summary'] == []
+    assert result['differences'] == []
+    assert result['identical'] is True
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    dumped = json.dumps(result).replace(str(tmp_path), '')
+    for token in ('9.25', 'HDR9', 'PT'):
+        assert token not in dumped
     assert not (tmp_path / 'riff.wav').exists()
 
 

@@ -505,6 +505,8 @@ def _arrangement(raw):
                 raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
             if tag == 'TEMPOENVEX':
                 tempo_envelope = True
+                if rest and tag not in stack:  # A nested line is already collected.
+                    tempo_envelope_lines.append(rest)  # Uninterpreted header tokens.
             if tag == 'TRACK':
                 track_stack.append(dict(name='', items=[]))
                 tracks.append(track_stack[-1])
@@ -1670,11 +1672,13 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     named first, with `change` `tempo-envelope` and `limit` `tempo-map`, as
     absent or present before and after, and `differences` gains a
     `tempo_envelope` entry holding only booleans. That line is not a bar, and
-    envelope points are never copied. When both sides have a chunk, their
-    non-blank stripped inner lines are compared in file order without being
-    interpreted. Equal lines add nothing. Different lines are named first, with
-    the same `change` and `limit`, as contents that differ and as not a bar or
-    a bpm, and `differences` gains a `tempo_envelope_contents` entry with null
+    envelope points are never copied. When both sides have a chunk, any tokens
+    after the tag on its opening line are collected as one uninterpreted string
+    with its non-blank stripped inner lines, and these are compared in file
+    order. The opening-line tokens are not a bar or a bpm, and an opening line
+    with none adds nothing. Equal lines add nothing. Different lines are named
+    first, with the same `change` and `limit`, as contents that differ and as
+    not a bar or a bpm, and `differences` gains a `tempo_envelope_contents` entry with null
     sides and `limit` `unlisted`. The lines are not listed or hashed, and no
     bar or bpm is invented. Not yet: reading a tempo envelope as bars or bpm.
     """
