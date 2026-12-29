@@ -494,7 +494,9 @@ def _arrangement(raw):
             raise ValueError(error)
         if envelope_depth:
             # Nested chunks are uninterpreted; only the envelope's own closer ends it.
-            envelope_depth += line.startswith('<') - (line == '>')
+            # A self-closing line opens nothing.
+            if not (line.startswith('<') and line.endswith('>')):
+                envelope_depth += line.startswith('<') - (line == '>')
             if envelope_depth:
                 tempo_envelope_lines.append(line)  # Compared only; never returned.
                 continue
@@ -694,6 +696,8 @@ def _track_mix(raw):
         error = f'Invalid RPP chunk at line {number}'
         if closed or '\0' in line:
             raise ValueError(error)
+        if stack[1:2] == ['TEMPOENVEX'] and line.startswith('<') and line.endswith('>'):
+            continue  # One uninterpreted envelope line; it opens nothing.
         fields = line.split(maxsplit=1)
         key, rest = fields[0], fields[1] if len(fields) == 2 else ''
         if key.startswith('<'):
@@ -1685,7 +1689,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     tokens are not a bar or a bpm, and an opening line with none adds nothing.
     A nested closer inside TEMPOENVEX does not end the
     envelope, and the following line is not a project tempo or a bpm. The
-    envelope's own closer still ends it. Equal lines add nothing. Different lines are named
+    envelope's own closer still ends it. A self-closing line inside TEMPOENVEX
+    does not keep the envelope open, and a TEMPO line after the envelope's own
+    closer remains a project tempo. Equal lines add nothing. Different lines are named
     first, with the same `change` and `limit`, as contents that differ and as
     not a bar or a bpm, and `differences` gains a `tempo_envelope_contents` entry with null
     sides and `limit` `unlisted`. The lines are not listed or hashed, and no

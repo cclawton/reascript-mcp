@@ -930,6 +930,36 @@ def test_summary_does_not_let_a_nested_tempo_envelope_closer_become_a_bpm(tmp_pa
     assert not (tmp_path / 'riff.wav').exists()
 
 
+def test_summary_does_not_let_a_self_closing_envelope_line_swallow_a_tempo(tmp_path):
+    def project(inner, later):
+        return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n<TEMPOENVEX\n<ITEM>\n'
+                f'TEMPO {inner}\n>\nTEMPO {later}\n'
+                'MARKER 1 0 "Intro" 0\n<TRACK\nNAME "Guitar"\n<ITEM\n'
+                'POSITION 0\nLENGTH 1\nNAME "riff"\n'
+                '<SOURCE WAVE\nFILE "riff.wav"\n>\n>\n>\n>')
+
+    result = preview.compare_versions(*map(str, _pair(
+        tmp_path, project('90 4 4', '100 4 4'), project('140 7 8', '110 4 4'))))
+    assert result['identical'] is False
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope contents differ; '
+                'envelope points are not listed; this is not a bar or a bpm',
+    }]
+    # The TEMPO line after the envelope's own closer is still a project tempo.
+    assert result['differences'] == [
+        {'path': 'tempo', 'left': [[120, 4, 4], [100, 4, 4]],
+         'right': [[120, 4, 4], [110, 4, 4]]},
+        {'path': 'tempo_envelope_contents', 'left': None, 'right': None, 'limit': 'unlisted'},
+    ]
+    dumped = json.dumps(result).replace(str(tmp_path), '')
+    for token in ('90', '140', '7 8'):
+        assert token not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
 def test_summary_says_nothing_when_tempo_envelope_contents_match(tmp_path):
     result = preview.compare_versions(*map(str, _pair(
         tmp_path, _envelope_project('PT 8.25 137.5 1 SHAPE99\nPT 9.5 88.25 1 OTHER99'),
