@@ -483,6 +483,7 @@ def _arrangement(raw):
     region_ids = set()
     region_lines = {}
     tempo_envelope, tempo_envelope_lines = False, []
+    envelope_depth = 0
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
         line = line.strip()
@@ -491,8 +492,12 @@ def _arrangement(raw):
         error = f'Invalid RPP chunk at line {number}'
         if closed or '\0' in line:
             raise ValueError(error)
-        if 'TEMPOENVEX' in stack and (line != '>' or stack[-1] != 'TEMPOENVEX'):
-            tempo_envelope_lines.append(line)  # Compared only; never returned.
+        if envelope_depth:
+            # Nested chunks are uninterpreted; only the envelope's own closer ends it.
+            envelope_depth += line.startswith('<') - (line == '>')
+            if envelope_depth:
+                tempo_envelope_lines.append(line)  # Compared only; never returned.
+                continue
         fields = line.split(maxsplit=1)
         key, rest = fields[0], fields[1] if len(fields) == 2 else ''
         if key.startswith('<'):
@@ -504,8 +509,8 @@ def _arrangement(raw):
             if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
                 raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
             if tag == 'TEMPOENVEX':
-                tempo_envelope = True
-                if rest and tag not in stack:  # A nested line is already collected.
+                tempo_envelope, envelope_depth = True, 1
+                if rest:
                     tempo_envelope_lines.append(rest)  # Uninterpreted header tokens.
             if tag == 'TRACK':
                 track_stack.append(dict(name='', items=[]))
@@ -1676,7 +1681,9 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     after the tag on its opening line are collected as one uninterpreted string
     with its non-blank stripped inner lines, and these are compared in file
     order. The opening-line tokens are not a bar or a bpm, and an opening line
-    with none adds nothing. Equal lines add nothing. Different lines are named
+    with none adds nothing. A nested closer inside TEMPOENVEX does not end the
+    envelope, and the following line is not a project tempo or a bpm. The
+    envelope's own closer still ends it. Equal lines add nothing. Different lines are named
     first, with the same `change` and `limit`, as contents that differ and as
     not a bar or a bpm, and `differences` gains a `tempo_envelope_contents` entry with null
     sides and `limit` `unlisted`. The lines are not listed or hashed, and no
