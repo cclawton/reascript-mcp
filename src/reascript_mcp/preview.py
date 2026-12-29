@@ -482,7 +482,8 @@ def _arrangement(raw):
     tempo, markers, section_markers, region_starts = [], [], [], []
     region_ids = set()
     region_lines = {}
-    tempo_envelope = False
+    tempo_envelope, tempo_envelope_lines = False, []
+    envelope_depth = 0
     closed = False
     for number, line in enumerate(raw.decode('utf-8-sig', 'surrogateescape').splitlines(), 1):
         line = line.strip()
@@ -491,6 +492,14 @@ def _arrangement(raw):
         error = f'Invalid RPP chunk at line {number}'
         if closed or '\0' in line:
             raise ValueError(error)
+        if envelope_depth:
+            # Nested chunks are uninterpreted; only the envelope's own closer ends it.
+            # A self-closing line opens nothing.
+            if not (line.startswith('<') and line.endswith('>')):
+                envelope_depth += line.startswith('<') - (line == '>')
+            if envelope_depth:
+                tempo_envelope_lines.append(line)  # Compared only; never returned.
+                continue
         fields = line.split(maxsplit=1)
         key, rest = fields[0], fields[1] if len(fields) == 2 else ''
         if key.startswith('<'):
@@ -502,7 +511,10 @@ def _arrangement(raw):
             if tag in _PARENTS and stack[-1] not in _PARENTS[tag]:
                 raise ValueError(f'{error}: misplaced {tag} in {stack[-1]}')
             if tag == 'TEMPOENVEX':
-                tempo_envelope = True
+                tempo_envelope, envelope_depth = True, 1
+                if rest:
+                    # Uninterpreted header tokens; a tuple never equals an inner line.
+                    tempo_envelope_lines.append(('header', rest))
             if tag == 'TRACK':
                 track_stack.append(dict(name='', items=[]))
                 tracks.append(track_stack[-1])
@@ -621,7 +633,8 @@ def _arrangement(raw):
         for entry in track['items']:
             track_iguids.append(entry.pop('iguid', None))
         item_iguids.append(track_iguids)
-    return dict(tempo=tempo, tempo_envelope=tempo_envelope, markers=markers,
+    return dict(tempo=tempo, tempo_envelope=tempo_envelope,
+                tempo_envelope_lines=tempo_envelope_lines, markers=markers,
                 section_markers=section_markers, region_starts=region_starts,
                 region_ids=region_ids, region_lines=region_lines, tracks=tracks, item_iguids=item_iguids)
 
@@ -649,6 +662,10 @@ def _arrangement_diff(left, right):
     diffs = []
     if left['tempo'] != right['tempo']:
         _replace('tempo', left['tempo'], right['tempo'], diffs)
+    if left['tempo_envelope'] != right['tempo_envelope']:
+        _replace('tempo_envelope', left['tempo_envelope'], right['tempo_envelope'], diffs)
+    elif left['tempo_envelope_lines'] != right['tempo_envelope_lines']:
+        diffs.append(dict(path='tempo_envelope_contents', left=None, right=None, limit='unlisted'))
     _diff_entries('markers', left['markers'], right['markers'], diffs, ('id', 'position', 'name'))
     for index in _diff_entries('tracks', left['tracks'], right['tracks'], diffs, ('name',)):
         _diff_entries(f'tracks[{index}].items', left['tracks'][index]['items'],
@@ -679,6 +696,8 @@ def _track_mix(raw):
         error = f'Invalid RPP chunk at line {number}'
         if closed or '\0' in line:
             raise ValueError(error)
+        if stack[1:2] == ['TEMPOENVEX'] and line.startswith('<') and line.endswith('>'):
+            continue  # One uninterpreted envelope line; it opens nothing.
         fields = line.split(maxsplit=1)
         key, rest = fields[0], fields[1] if len(fields) == 2 else ''
         if key.startswith('<'):
@@ -1440,6 +1459,18 @@ def _musician_summary(left, right, mix):
              if left['tempo'] == right['tempo']
              and not left['tempo_envelope'] and not right['tempo_envelope'] else None)
     lines = []
+    if left['tempo_envelope'] != right['tempo_envelope']:
+        before, after = ('present' if side['tempo_envelope'] else 'absent'
+                         for side in (left, right))
+        lines.append(dict(
+            change='tempo-envelope', limit='tempo-map',
+            text=(f'tempo envelope before {before}; after {after}; '
+                  'envelope points are not listed; this is not a bar')))
+    elif left['tempo_envelope_lines'] != right['tempo_envelope_lines']:
+        lines.append(dict(
+            change='tempo-envelope', limit='tempo-map',
+            text=('tempo envelope contents differ; '
+                  'envelope points are not listed; this is not a bar or a bpm')))
     for index, (ltrack, rtrack) in enumerate(zip(left['tracks'], right['tracks'])):
         if ltrack['name'] != rtrack['name'] or not ltrack['name']:
             continue
@@ -1638,10 +1669,33 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     is missing or non-finite, `limit` is `unreadable` and no number is stated.
     `nan` does not equal `nan`, so two `nan` ends are not equal, `limit` is
     `unreadable`, no number is stated, and the projects are not identical. End lines come after the renamed lines and before the
-    added lines, in left-side file order, and no bar is invented. Not yet
-    handled: a region end when the names differ, when the named line has no
-    tokens after its flags, or when only one side has the pair; and tempo
-    envelopes.
+    added lines, in left-side file order, and no bar is invented. A region
+    end is not stated when the names differ: the rename line, if any, states
+    no position and no end, and is not a bar. A region end is not stated when
+    the named line has no tokens after its flags, including when both sides
+    share that single non-empty name and the empty-name line's position
+    changed: `summary` states no end, no number and no bar, and the position
+    change remains in `differences`. A region end is not stated when only one
+    side has the documented pair, whether that pair is on the left or the
+    right: `summary` states no end, no number and no bar, and the one-sided
+    marker remains in `differences`. A TEMPOENVEX chunk on only one side is
+    named first, with `change` `tempo-envelope` and `limit` `tempo-map`, as
+    absent or present before and after, and `differences` gains a
+    `tempo_envelope` entry holding only booleans. That line is not a bar, and
+    envelope points are never copied. When both sides have a chunk, any tokens
+    after the tag on its opening line are one uninterpreted header, compared
+    apart from its non-blank stripped inner lines, in file order. The same text
+    in a header and in an inner line is contents that differ. The opening-line
+    tokens are not a bar or a bpm, and an opening line with none adds nothing.
+    A nested closer inside TEMPOENVEX does not end the
+    envelope, and the following line is not a project tempo or a bpm. The
+    envelope's own closer still ends it. A self-closing line inside TEMPOENVEX
+    does not keep the envelope open, and a TEMPO line after the envelope's own
+    closer remains a project tempo. Equal lines add nothing. Different lines are named
+    first, with the same `change` and `limit`, as contents that differ and as
+    not a bar or a bpm, and `differences` gains a `tempo_envelope_contents` entry with null
+    sides and `limit` `unlisted`. The lines are not listed or hashed, and no
+    bar or bpm is invented. Not yet: reading a tempo envelope as bars or bpm.
     """
     left, right = _saved_project(left_path), _saved_project(right_path)
     left_raw, right_raw = _read_saved(left), _read_saved(right)
