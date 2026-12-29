@@ -511,7 +511,8 @@ def _arrangement(raw):
             if tag == 'TEMPOENVEX':
                 tempo_envelope, envelope_depth = True, 1
                 if rest:
-                    tempo_envelope_lines.append(rest)  # Uninterpreted header tokens.
+                    # Uninterpreted header tokens; a tuple never equals an inner line.
+                    tempo_envelope_lines.append(('header', rest))
             if tag == 'TRACK':
                 track_stack.append(dict(name='', items=[]))
                 tracks.append(track_stack[-1])
@@ -1678,10 +1679,11 @@ def compare_versions(left_path: str, right_path: str) -> dict:
     absent or present before and after, and `differences` gains a
     `tempo_envelope` entry holding only booleans. That line is not a bar, and
     envelope points are never copied. When both sides have a chunk, any tokens
-    after the tag on its opening line are collected as one uninterpreted string
-    with its non-blank stripped inner lines, and these are compared in file
-    order. The opening-line tokens are not a bar or a bpm, and an opening line
-    with none adds nothing. A nested closer inside TEMPOENVEX does not end the
+    after the tag on its opening line are one uninterpreted header, compared
+    apart from its non-blank stripped inner lines, in file order. The same text
+    in a header and in an inner line is contents that differ. The opening-line
+    tokens are not a bar or a bpm, and an opening line with none adds nothing.
+    A nested closer inside TEMPOENVEX does not end the
     envelope, and the following line is not a project tempo or a bpm. The
     envelope's own closer still ends it. Equal lines add nothing. Different lines are named
     first, with the same `change` and `limit`, as contents that differ and as

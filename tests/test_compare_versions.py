@@ -877,6 +877,29 @@ def test_summary_does_not_turn_tempo_envelope_header_tokens_into_a_bar_or_a_bpm(
     assert not (tmp_path / 'riff.wav').exists()
 
 
+def test_summary_does_not_treat_a_tempo_envelope_header_as_an_inner_line(tmp_path):
+    right = _envelope_project('PT 4 100 1')
+    left = right.replace('<TEMPOENVEX\nPT 4 100 1\n', '<TEMPOENVEX PT 4 100 1\n')
+    assert left != right
+    result = preview.compare_versions(*map(str, _pair(tmp_path, left, right)))
+    assert result['identical'] is False
+    assert result['mix'] == {'identical': True, 'tracks': []}
+    assert result['summary'] == [{
+        'change': 'tempo-envelope',
+        'limit': 'tempo-map',
+        'text': 'tempo envelope contents differ; '
+                'envelope points are not listed; this is not a bar or a bpm',
+    }]
+    assert not any(character.isdigit() for character in result['summary'][0]['text'])
+    assert result['differences'] == [{
+        'path': 'tempo_envelope_contents', 'left': None, 'right': None, 'limit': 'unlisted'}]
+    assert 'tempo' not in [entry['path'] for entry in result['differences']]
+    dumped = json.dumps(result).replace(str(tmp_path), '')
+    for token in ('PT', '100'):
+        assert token not in dumped
+    assert not (tmp_path / 'riff.wav').exists()
+
+
 def test_summary_does_not_let_a_nested_tempo_envelope_closer_become_a_bpm(tmp_path):
     def project(position, inner, later):
         return ('<REAPER_PROJECT 0.1\nTEMPO 120 4 4\n<TEMPOENVEX\n<ITEM\n'
