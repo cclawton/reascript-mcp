@@ -1,6 +1,6 @@
 # reascript-mcp
 
-[MIT License](LICENSE) · [CI runs](https://github.com/cclawton/reascript-mcp/actions/workflows/ci.yml) · [Why two bridges?](docs/adr/0001-specialist-mixing-bridge.md)
+[Getting started](#getting-started) · [Studio prompts](#prompts-from-the-studio) · [For developers](#for-developers) · [Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
 
 ## An AI studio engineer for REAPER
 
@@ -13,6 +13,12 @@ That's why I'm building `reascript-mcp`. I want to talk to an engineer while I'm
 **The AI is the studio engineer.** Its job is to check which session is open, translate my request into specific edits and tell me what actually changed. If I ask for the guitar to be louder, it should first find out whether I mean the signal being recorded, what I hear in the monitors or the guitar in the mix. Those are three different jobs.
 
 This repository supplies the tools. An AI client such as Hermes calls them through the Model Context Protocol (MCP). You choose the client and model. You can also use the Python tools without either.
+
+> “Show me what’s in the project and preview setting the guide keys to −6 dB. Don’t move the fader yet.”
+
+![First Session in 7/4 at 120 BPM. Guide keys has one MIDI item, Spare track is empty, and the −6 dB change is a dry run.](docs/first-session.png)
+
+*Screenshot of the [sample session results](docs/TRY_IT.md), formatted for this guide. Your MCP client will display them differently.*
 
 ## Why I chose REAPER
 
@@ -40,7 +46,7 @@ These are paraphrases of requests I've made while recording. Give your client th
 | Here's the backing and a separate guide guitar. Give me a count-in and two versions: one to learn, one to play over without the guide. | `guide_pair` with aligned stems. |
 | I preferred yesterday's mix. Compare the two saved versions. Did I change the bass level or move the chorus marker? | `compare_versions` reports differences it can establish from the files. |
 
-The MIDI transcription and WAV examples need the [audio extra](#optional-audio-and-development-dependencies). For more examples, see [arrangement and listening workflows](STUDIO_BRIDGE.md#plan-metre-before-adding-media).
+The MIDI transcription and WAV examples need the [audio extra](#optional-audio-tools). For more examples, see [arrangement and listening workflows](STUDIO_BRIDGE.md#plan-metre-before-adding-media).
 
 ## Try it without a DAW or an AI account
 
@@ -65,43 +71,33 @@ Expected: `First Session.RPP: 2 tracks, 1 media items, 120 BPM, 7/4`. This tests
 - Keep the original takes. A checkpoint helps you recover a saved project. A render lets you judge the sound. Neither captures unsaved edits to a different tab.
 - The server processes audio locally. A hosted AI client may send track names or tool results to its provider. Check what your client shares before pointing it at a private session.
 
-## Tools
+## For developers
 
-| MCP name | Purpose |
-|---|---|
-| `studio_bridge` | Inspect, mix, navigate, edit FX and MIDI, capture takes and render a preview. See [setup and operation reference](STUDIO_BRIDGE.md). |
-| `checkpoint_song`, `branch_song`, `clone_preview`, `compare_versions`, `restore_version` | [Work with saved projects](STUDIO_BRIDGE.md#checkpoint-a-saved-song-offline), compare arrangements and restore into a new folder. |
-| `audition_ab`, `audition_set`, `guide_pair` | Compare renders or make rehearsal and backing tracks from aligned WAV files. |
-| `analyze_audio` | Local sample peak, RMS, integrated loudness, frequency bands and stereo correlation. |
-| `hum_to_midi` | Track one pitched voice with pYIN. Write a new MIDI file with the requested tempo and meter. |
-| `parse_rpp_project_tool` | Inspect the saved RPP without opening REAPER. Unsaved edits are not visible. |
-| `generate_reascript_tool`, `write_reascript_file_tool` | Generate standalone Lua for review or manual use. |
+### How I run the studio
 
-Use a trusted local client only. The bridge is read-only by default; that does not sandbox other tools or restrict what the client can do with local files. The live bridge targets macOS. Start REAPER yourself.
+I use [Hermes Agent](https://hermes-agent.nousresearch.com/docs) with **GPT-6.3 Astra** through my ChatGPT subscription via OpenAI Codex. When I'm at the mic or holding a guitar, I can reach Hermes from my phone or laptop over [Tailscale](https://tailscale.com/). REAPER and the Lua bridge stay on the studio Mac. You don't need my subscriptions or network setup to use these tools.
 
-## Optional audio and development dependencies
+### The night shift
 
-In the activated environment above, install both extras for the full test suite:
+If something slows me down in a session, it goes on the [backlog](TODO.md). Hermes schedules two coding sessions a night, at **11 pm and 3 am Melbourne time**. Each run tackles one small improvement in a separate checkout and tests it with synthetic material. The job doesn't touch my songs, drive live REAPER or publish changes. I review the work before it lands here.
+
+**Got some spare tokens?** I'd love you to use your own coding assistant to tackle a small [issue](https://github.com/cclawton/reascript-mcp/issues), review what it wrote and [send a pull request](CONTRIBUTING.md) with a test. Keep your API keys and login tokens to yourself. If you play rather than code, tell me what you asked your engineer to do and where it got stuck.
+
+### Optional audio tools
+
+For hum-to-MIDI and WAV processing, run this in the virtual environment from the [sample project setup](#try-it-without-a-daw-or-an-ai-account):
 
 ```bash
-python -m pip install -e '.[audio,dev]'
+python -m pip install -e '.[audio]'
 ```
 
-## Run tests
-
-```bash
-python -m pytest -q
-```
-
-The dev extra runs Lua 5.4 against a simulated host. Exercise recording and undo in a disposable project before working on a song.
-
-## Use as MCP server
+### Use as MCP server
 
 ```bash
 python -m reascript_mcp.server
 ```
 
-Example MCP config:
+Your client normally starts the server for you. Replace both paths in this example:
 
 ```json
 {
@@ -115,29 +111,18 @@ Example MCP config:
 }
 ```
 
-## Checking a contribution
+### Tools
 
-Pull requests targeting `main` and pushes to `main` run [Studio CI](.github/workflows/ci.yml). GitHub installs the package on Linux with Python 3.11–3.14, checks for the packaged Lua script, then runs the tests with synthetic audio and a simulated REAPER host. A separate Bandit job checks Python code for findings of at least medium severity and confidence. CI does not run REAPER, test physical inputs or listen to a mix.
+| MCP name | Purpose |
+|---|---|
+| `studio_bridge` | Inspect, mix, navigate, edit FX and MIDI, capture takes and render a preview. See [setup and operation reference](STUDIO_BRIDGE.md). |
+| `checkpoint_song`, `branch_song`, `clone_preview`, `compare_versions`, `restore_version` | [Work with saved projects](STUDIO_BRIDGE.md#checkpoint-a-saved-song-offline), compare arrangements and restore into a new folder. |
+| `audition_ab`, `audition_set`, `guide_pair` | Compare renders or make rehearsal and backing tracks from aligned WAV files. |
+| `analyze_audio` | Local sample peak, RMS, integrated loudness, frequency bands and stereo correlation. |
+| `hum_to_midi` | Track one pitched voice with pYIN. Write a new MIDI file with the requested tempo and meter. |
+| `parse_rpp_project_tool` | Inspect the saved RPP without opening REAPER. Unsaved edits are not visible. |
+| `generate_reascript_tool`, `write_reascript_file_tool` | Generate standalone Lua for review or manual use. |
 
-To reproduce the installed-package tests in a fresh virtual environment on macOS or Linux:
+Use a trusted local client only. The bridge is read-only by default; that does not sandbox other tools or restrict what the client can do with local files. The live bridge targets macOS. Start REAPER yourself.
 
-```sh
-python -m pip install '.[audio,dev]'
-python -m pip check
-python -I -m pytest -c /dev/null --import-mode=importlib -q -rs tests
-```
-
-## Direct Python examples
-
-```python
-from reascript_mcp.tools.parse_rpp_project import parse_rpp_project
-from reascript_mcp.tools.generate_reascript import generate_reascript
-
-print(parse_rpp_project("song.rpp"))
-
-script = generate_reascript("list_tracks", {"output_path": "tracks.json"})
-print(script["script"])
-
-from reascript_mcp.tools.write_reascript_file import write_reascript_file
-write_reascript_file("list_tracks", {"output_path": "tracks.json"})
-```
+[Why two bridges?](docs/adr/0001-specialist-mixing-bridge.md) · [Development setup, tests and Python examples](CONTRIBUTING.md)
